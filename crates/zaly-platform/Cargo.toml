@@ -1,0 +1,64 @@
+[package]
+name = "zaly-platform"
+version.workspace = true
+edition.workspace = true
+description = "Cross-platform OS shell integration, system tray, notifications, sound, and auto-updater for Zaly."
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+zalo-domain.workspace = true
+zaly-assets.workspace = true
+rustls.workspace = true
+reqwest = { workspace = true, features = ["json"] }
+ring.workspace = true
+sha2.workspace = true
+semver.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+base64.workspace = true
+image = { workspace = true, features = ["png", "jpeg", "webp", "gif"] }
+time.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "time", "process", "fs", "io-util"] }
+open.workspace = true
+libc.workspace = true
+mimalloc.workspace = true
+tracing.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ksni.workspace = true
+x11rb = { workspace = true, features = ["randr"] }
+zbus = { workspace = true, features = ["proxy", "default-rt"] }
+futures-lite.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+notify-rust.workspace = true
+objc2.workspace = true
+objc2-app-kit = { workspace = true, features = ["NSApplication", "NSDockTile", "NSEvent", "NSResponder", "NSScreen"] }
+objc2-foundation = { workspace = true, features = ["NSString", "NSOperation", "NSError", "block2"] }
+block2.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+notify-rust.workspace = true
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_Security_Credentials",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Kernel",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }

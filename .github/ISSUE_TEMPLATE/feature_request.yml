@@ -1,0 +1,30 @@
+name: Feature Request
+description: Suggest a new capability or UX improvement for Zaly
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Zaly focuses on everyday personal and team communication. Requests for bulk messaging, spam automation, or multi-account farming are out of scope under our anti-abuse policy.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Use Case
+      description: Describe the workflow gap or friction you want solved.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe the behavior, controls, or keyboard shortcuts you have in mind.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered
+      description: Optional workarounds or alternative designs.
+    validations:
+      required: false

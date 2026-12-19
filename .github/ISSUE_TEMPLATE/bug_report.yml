@@ -1,0 +1,59 @@
+name: Bug Report
+description: Report a bug, crash, or unexpected behavior in Zaly
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting an issue in **Zaly**. Please never paste plaintext session cookies, tokens, `session.json`, or `zaly.db` files in public issues.
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System
+      options:
+        - Windows 11 (x64)
+        - Windows 10 (x64)
+        - macOS (Apple Silicon arm64)
+        - macOS (Intel x64)
+        - Linux (Wayland)
+        - Linux (X11)
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Zaly Version & Package Format
+      placeholder: "e.g., v1.0.0 (.AppImage / .deb / Setup.exe / .dmg)"
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear and concise summary of the bug.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Open...
+        2. Click...
+        3. Observe...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected Behavior
+      description: What did you expect to happen instead?
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant Logs (Redacted)
+      description: Optional redacted excerpts from `app.log` or `call.log`. Remove any personal names, UIDs, or tokens before pasting.
+      render: text

@@ -1,0 +1,32 @@
+[package]
+name = "zalo-engine"
+version.workspace = true
+edition.workspace = true
+description = "Headless Zalo business-logic engine, typed event bus, sync, realtime, messaging, social, media, stickers, and calls for Zaly."
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+zaly-assets.workspace = true
+zalo-domain.workspace = true
+zalo-content.workspace = true
+zalo-protocol.workspace = true
+zalo-storage.workspace = true
+zalo-media.workspace = true
+zalo-rtc.workspace = true
+serde.workspace = true
+serde_json = { workspace = true, features = ["preserve_order"] }
+md-5.workspace = true
+sha2.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "sync", "fs", "io-util"] }
+reqwest.workspace = true
+url.workspace = true
+base64.workspace = true
+image = { workspace = true, features = ["png", "jpeg", "webp", "gif", "bmp"] }
+zip.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

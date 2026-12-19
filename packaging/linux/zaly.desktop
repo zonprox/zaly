@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Zaly
+GenericName=Zalo Messaging Client
+Comment=Pure-Rust GPU-accelerated messaging & calling client — by Muối
+Comment[vi]=Ứng dụng nhắn tin & gọi điện máy tính thuần Rust — Một sản phẩm của Muối
+Exec=zaly %U
+Icon=zaly
+Terminal=false
+Categories=Network;InstantMessaging;Chat;
+Keywords=zalo;zaly;muoi;chat;messaging;call;
+StartupNotify=true
+StartupWMClass=zaly
+X-GNOME-UsesNotifications=true

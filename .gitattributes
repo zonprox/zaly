@@ -1,0 +1,24 @@
+# Normalize text line endings across Linux, macOS, and Windows
+* text=auto eol=lf
+
+# Windows installer & scripts expect CRLF
+*.iss text eol=crlf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
+
+# Binary assets (never perform text diff or line-ending conversion)
+*.png binary
+*.ico binary
+*.icns binary
+*.webp binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.mp3 binary
+*.wav binary
+*.ogg binary
+*.ttf binary
+*.otf binary
+*.woff2 binary
+*.bin binary
