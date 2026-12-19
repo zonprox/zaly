@@ -1,0 +1,45 @@
+[package]
+name = "zalo-protocol"
+version.workspace = true
+edition.workspace = true
+description = "Layer-1 Zalo wire protocol, cryptography, QR auth, HTTP client, WebSocket, sync-v2, and VoIP transport primitives for Zaly."
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+zalo-domain.workspace = true
+aes.workspace = true
+cbc.workspace = true
+aes-gcm.workspace = true
+ctr.workspace = true
+chacha20poly1305.workspace = true
+curve25519-dalek.workspace = true
+hkdf.workspace = true
+rand_chacha.workspace = true
+ring.workspace = true
+rustls.workspace = true
+sha2.workspace = true
+md-5.workspace = true
+base64.workspace = true
+url.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+rand.workspace = true
+hex.workspace = true
+flate2.workspace = true
+reqwest = { workspace = true, features = ["json", "cookies"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "net", "sync", "io-util"] }
+tokio-tungstenite.workspace = true
+futures-util.workspace = true
+uuid.workspace = true
+getrandom.workspace = true
+zstd.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time"] }

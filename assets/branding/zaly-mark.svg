@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none">
+  <title>Zaly</title>
+  <style>
+    .rim { stroke: #15171c; }
+    .brand-stroke { stroke: #2c4fd1; }
+    .stop-brand { stop-color: #2c4fd1; }
+    .stop-brand-deep { stop-color: #1e3aa8; }
+    .stop-brand-hi { stop-color: #98b6ff; }
+    .stop-sheen { stop-color: #ffffff; }
+    .facet-glint { fill: #ffffff; }
+    .apex-dot { fill: #faf9f6; stroke: #2c4fd1; }
+    @media (prefers-color-scheme: dark) {
+      .rim { stroke: #f5f4f1; }
+      .brand-stroke { stroke: #7fa6ff; }
+      .stop-brand { stop-color: #7fa6ff; }
+      .stop-brand-deep { stop-color: #2c4fd1; }
+      .stop-brand-hi { stop-color: #d0e0ff; }
+      .stop-sheen { stop-color: #ffffff; }
+      .facet-glint { fill: #ffffff; }
+      .apex-dot { fill: #ffffff; stroke: #7fa6ff; }
+    }
+  </style>
+  <defs>
+    <clipPath id="zl-clip">
+      <path d="M16 1.8L28.3 8.9V23.1L16 30.2L3.7 23.1V8.9Z" />
+    </clipPath>
+    <linearGradient id="zl-top" x1="15%" y1="0%" x2="85%" y2="100%">
+      <stop offset="0%" class="stop-brand-hi" stop-opacity="0.44" />
+      <stop offset="100%" class="stop-sheen" stop-opacity="0.16" />
+    </linearGradient>
+    <linearGradient id="zl-left" x1="0%" y1="10%" x2="100%" y2="95%">
+      <stop offset="0%" class="stop-brand" stop-opacity="0.18" />
+      <stop offset="100%" class="stop-brand-deep" stop-opacity="0.12" />
+    </linearGradient>
+    <linearGradient id="zl-right" x1="10%" y1="0%" x2="90%" y2="100%">
+      <stop offset="0%" class="stop-brand" stop-opacity="0.18" />
+      <stop offset="100%" class="stop-brand-deep" stop-opacity="0.42" />
+    </linearGradient>
+    <linearGradient id="zl-core" x1="15%" y1="0%" x2="85%" y2="100%">
+      <stop offset="0%" class="stop-brand-hi" stop-opacity="0.98" />
+      <stop offset="46%" class="stop-brand" stop-opacity="0.96" />
+      <stop offset="100%" class="stop-brand-deep" stop-opacity="0.90" />
+    </linearGradient>
+    <linearGradient id="zl-sheen" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" class="stop-sheen" stop-opacity="0" />
+      <stop offset="46%" class="stop-sheen" stop-opacity="0.42" />
+      <stop offset="62%" class="stop-sheen" stop-opacity="0.12" />
+      <stop offset="100%" class="stop-sheen" stop-opacity="0" />
+    </linearGradient>
+  </defs>
+  <polygon points="16,1.8 28.3,8.9 16,16 3.7,8.9" fill="url(#zl-top)" />
+  <polygon points="3.7,8.9 16,16 16,30.2 3.7,23.1" fill="url(#zl-left)" />
+  <polygon points="28.3,8.9 28.3,23.1 16,30.2 16,16" fill="url(#zl-right)" />
+  <g class="rim" stroke-opacity="0.20" stroke-width="1" stroke-linecap="round">
+    <line x1="16" y1="1.8" x2="16" y2="9.4" />
+    <line x1="16" y1="22.6" x2="16" y2="30.2" />
+    <line x1="3.7" y1="8.9" x2="14.4" y2="15.1" />
+    <line x1="28.3" y1="8.9" x2="22.8" y2="12.1" />
+    <line x1="3.7" y1="23.1" x2="9.2" y2="19.9" />
+    <line x1="28.3" y1="23.1" x2="17.6" y2="16.9" />
+  </g>
+  <polygon points="9.2,9.4 22.8,9.4 22.8,12.4 14.6,19.6 21.1,19.6 22.8,22.6 9.2,22.6 9.2,19.6 17.4,12.4 10.9,12.4" fill="url(#zl-core)" />
+  <polygon points="9.2,9.4 22.8,9.4 17.4,12.4 10.9,12.4" class="facet-glint" fill-opacity="0.38" />
+  <polygon points="17.4,12.4 22.8,9.4 16,16 9.2,19.6" class="facet-glint" fill-opacity="0.20" />
+  <path d="M9.2 9.4H22.8V12.4L14.6 19.6H21.1L22.8 22.6H9.2V19.6L17.4 12.4H10.9Z" class="brand-stroke" stroke-opacity="0.72" stroke-width="0.65" stroke-linejoin="round" />
+  <g clip-path="url(#zl-clip)">
+    <polygon points="3,6.8 14.2,0.2 28.6,22.2 17.4,28.8" fill="url(#zl-sheen)" />
+  </g>
+  <path d="M16 1.8L28.3 8.9V23.1L16 30.2L3.7 23.1V8.9Z" class="rim" stroke-opacity="0.82" stroke-width="1.5" stroke-linejoin="round" />
+  <circle cx="16" cy="16" r="1.15" class="apex-dot" stroke-width="0.8" />
+</svg>

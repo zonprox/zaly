@@ -1,0 +1,59 @@
+# cargo-deny configuration for Zaly (Muối)
+# Enforces GPL-3.0-only license compatibility and strictly forbids GTK / WebView / Electron stacks.
+
+[graph]
+all-features = false
+no-default-features = false
+
+[advisories]
+ignore = []
+
+[licenses]
+confidence-threshold = 0.8
+unused-allowed-license = "allow"
+allow = [
+    "GPL-3.0-only",
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "0BSD",
+    "ISC",
+    "Zlib",
+    "BSL-1.0",
+    "CC0-1.0",
+    "Unlicense",
+    "Unicode-3.0",
+    "MPL-2.0",
+    "OpenSSL",
+    "blessing",
+    "WTFPL",
+    "CDLA-Permissive-2.0",
+]
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
+highlight = "all"
+deny = [
+    # Mandatory Pure Rust + GPUI architectural invariants (see .agents/rules/architecture.md)
+    { crate = "gtk", reason = "Forbidden: Zaly is 100% Pure Rust + GPUI (no GTK)." },
+    { crate = "gtk4", reason = "Forbidden: Zaly is 100% Pure Rust + GPUI (no GTK4)." },
+    { crate = "gdk", reason = "Forbidden: Zaly is 100% Pure Rust + GPUI (no GDK)." },
+    { crate = "gdk4", reason = "Forbidden: Zaly is 100% Pure Rust + GPUI (no GDK4)." },
+    { crate = "webkit2gtk", reason = "Forbidden: Zaly is 100% Pure Rust + GPUI (no WebKitGTK)." },
+    { crate = "webkit2gtk-sys", reason = "Forbidden: Zaly is 100% Pure Rust + GPUI (no WebKitGTK)." },
+    { crate = "cairo-rs", reason = "Forbidden: Zaly is 100% Pure Rust + GPUI (no Cairo)." },
+    { crate = "dioxus", reason = "Forbidden: Zaly uses GPUI, not Dioxus." },
+    { crate = "tauri", reason = "Forbidden: Zaly uses GPUI, not Tauri/WebView." },
+    { crate = "wry", reason = "Forbidden: Zaly uses GPUI, not WebView." },
+    { crate = "tao", reason = "Forbidden: Zaly uses GPUI native windows." },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

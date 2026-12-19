@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
+  <title>Zaly</title>
+  <defs>
+    <clipPath id="tile-clip">
+      <path d="M422.0 12.0 L602.0 12.0 C766.0 12.0 874.6 17.4 940.6 83.4 C1006.6 149.4 1012.0 258.0 1012.0 422.0 L1012.0 602.0 C1012.0 766.0 1006.6 874.6 940.6 940.6 C874.6 1006.6 766.0 1012.0 602.0 1012.0 L422.0 1012.0 C258.0 1012.0 149.4 1006.6 83.4 940.6 C17.4 874.6 12.0 766.0 12.0 602.0 L12.0 422.0 C12.0 258.0 17.4 149.4 83.4 83.4 C149.4 17.4 258.0 12.0 422.0 12.0 Z" />
+    </clipPath>
+    <linearGradient id="tile-bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="52%" stop-color="#f7f9ff" />
+      <stop offset="100%" stop-color="#eef2ff" />
+    </linearGradient>
+    <radialGradient id="tile-glow" cx="50%" cy="48%" r="54%">
+      <stop offset="0%" stop-color="#2c4fd1" stop-opacity="0.08" />
+      <stop offset="55%" stop-color="#98b6ff" stop-opacity="0.04" />
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="tile-rim" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#15171c" stop-opacity="0.10" />
+      <stop offset="50%" stop-color="#2c4fd1" stop-opacity="0.14" />
+      <stop offset="100%" stop-color="#15171c" stop-opacity="0.16" />
+    </linearGradient>
+    <clipPath id="ic-clip">
+      <path d="M16 1.8L28.3 8.9V23.1L16 30.2L3.7 23.1V8.9Z" />
+    </clipPath>
+    <linearGradient id="ic-top" x1="15%" y1="0%" x2="85%" y2="100%">
+      <stop offset="0%" stop-color="#98b6ff" stop-opacity="0.44" />
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.16" />
+    </linearGradient>
+    <linearGradient id="ic-left" x1="0%" y1="10%" x2="100%" y2="95%">
+      <stop offset="0%" stop-color="#2c4fd1" stop-opacity="0.18" />
+      <stop offset="100%" stop-color="#1e3aa8" stop-opacity="0.12" />
+    </linearGradient>
+    <linearGradient id="ic-right" x1="10%" y1="0%" x2="90%" y2="100%">
+      <stop offset="0%" stop-color="#2c4fd1" stop-opacity="0.18" />
+      <stop offset="100%" stop-color="#1e3aa8" stop-opacity="0.42" />
+    </linearGradient>
+    <linearGradient id="ic-core" x1="15%" y1="0%" x2="85%" y2="100%">
+      <stop offset="0%" stop-color="#98b6ff" stop-opacity="0.98" />
+      <stop offset="46%" stop-color="#2c4fd1" stop-opacity="0.96" />
+      <stop offset="100%" stop-color="#1e3aa8" stop-opacity="0.90" />
+    </linearGradient>
+    <linearGradient id="ic-sheen" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0" />
+      <stop offset="46%" stop-color="#ffffff" stop-opacity="0.42" />
+      <stop offset="62%" stop-color="#ffffff" stop-opacity="0.12" />
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
+    </linearGradient>
+  </defs>
+  <g clip-path="url(#tile-clip)">
+    <rect x="0" y="0" width="1024" height="1024" fill="url(#tile-bg)" />
+    <rect x="0" y="0" width="1024" height="1024" fill="url(#tile-glow)" />
+  </g>
+  <path d="M423.3 19.0 L600.7 19.0 C762.4 19.0 869.5 24.3 934.6 89.4 C999.7 154.5 1005.0 261.6 1005.0 423.3 L1005.0 600.7 C1005.0 762.4 999.7 869.5 934.6 934.6 C869.5 999.7 762.4 1005.0 600.7 1005.0 L423.3 1005.0 C261.6 1005.0 154.5 999.7 89.4 934.6 C24.3 869.5 19.0 762.4 19.0 600.7 L19.0 423.3 C19.0 261.6 24.3 154.5 89.4 89.4 C154.5 24.3 261.6 19.0 423.3 19.0 Z" stroke="url(#tile-rim)" stroke-width="10" />
+  <g transform="translate(70.399994 70.399994) scale(27.6)">
+    <polygon points="16,1.8 28.3,8.9 16,16 3.7,8.9" fill="url(#ic-top)" />
+    <polygon points="3.7,8.9 16,16 16,30.2 3.7,23.1" fill="url(#ic-left)" />
+    <polygon points="28.3,8.9 28.3,23.1 16,30.2 16,16" fill="url(#ic-right)" />
+    <g stroke="#15171c" stroke-opacity="0.20" stroke-width="1" stroke-linecap="round">
+      <line x1="16" y1="1.8" x2="16" y2="9.4" />
+      <line x1="16" y1="22.6" x2="16" y2="30.2" />
+      <line x1="3.7" y1="8.9" x2="14.4" y2="15.1" />
+      <line x1="28.3" y1="8.9" x2="22.8" y2="12.1" />
+      <line x1="3.7" y1="23.1" x2="9.2" y2="19.9" />
+      <line x1="28.3" y1="23.1" x2="17.6" y2="16.9" />
+    </g>
+    <polygon points="9.2,9.4 22.8,9.4 22.8,12.4 14.6,19.6 21.1,19.6 22.8,22.6 9.2,22.6 9.2,19.6 17.4,12.4 10.9,12.4" fill="url(#ic-core)" />
+    <polygon points="9.2,9.4 22.8,9.4 17.4,12.4 10.9,12.4" fill="#ffffff" fill-opacity="0.38" />
+    <polygon points="17.4,12.4 22.8,9.4 16,16 9.2,19.6" fill="#ffffff" fill-opacity="0.20" />
+    <path d="M9.2 9.4H22.8V12.4L14.6 19.6H21.1L22.8 22.6H9.2V19.6L17.4 12.4H10.9Z" stroke="#2c4fd1" stroke-opacity="0.72" stroke-width="0.65" stroke-linejoin="round" />
+    <g clip-path="url(#ic-clip)">
+      <polygon points="3,6.8 14.2,0.2 28.6,22.2 17.4,28.8" fill="url(#ic-sheen)" />
+    </g>
+    <path d="M16 1.8L28.3 8.9V23.1L16 30.2L3.7 23.1V8.9Z" stroke="#15171c" stroke-opacity="0.82" stroke-width="1.5" stroke-linejoin="round" />
+    <circle cx="16" cy="16" r="1.15" fill="#faf9f6" stroke="#2c4fd1" stroke-width="0.8" />
+  </g>
+</svg>

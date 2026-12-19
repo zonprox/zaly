@@ -1,0 +1,83 @@
+# Cross-Platform Build & Packaging Guide
+
+**Zaly** (`zaly`) — a product by **Muối** — uses **GPUI** (`gpui-pre` + `gpui-component`) with pure-Rust native GPU rendering across **Linux** (Wayland/X11 + Vulkan), **Windows** (Win32 + DirectX), and **macOS** (AppKit + Metal), powered by the modular `crates/zalo-*` core and `crates/zaly-*` desktop layers with zero WebView or GTK dependencies.
+
+## Platform Architecture Summary
+
+| Subsystem | Linux | Windows | macOS |
+| :--- | :--- | :--- | :--- |
+| **UI Engine** | GPUI (Wayland / X11 + Vulkan, `--lavapipe` fallback) | GPUI (Win32 + DirectX, Windows 10 1903+ / `18362`, `windows_subsystem = "windows"`) | GPUI (AppKit + Metal) |
+| **System Tray & Badge** | `ksni` (D-Bus StatusNotifierItem, DPI-scaled icons, left-click toggle) | Win32 `Shell_NotifyIconW` (`windows-sys`, `GetDpiForSystem` scaling, left-click toggle) | `NSDockTile` unread badge (`dock_badge/macos.rs`) + window lifecycle (`tray/macos.rs`) |
+| **OS Unlock (App Lock)** | PolicyKit (`pkexec`, 100% safe Rust) | Windows Hello / CredUI (`CredUIPromptForWindowsCredentialsW`) | Touch ID / macOS Password (`LAContext` LocalAuthentication) |
+| **Autostart** | `~/.config/autostart/zaly.desktop` | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` (`Zaly`) | `~/Library/LaunchAgents/vn.muoi.zaly.plist` |
+| **Keyring** | `sync-secret-service` (`vn.muoi.zaly`) | `windows-native` (Credential Manager, `vn.muoi.zaly`) | `apple-native` (Keychain, `vn.muoi.zaly`) |
+| **Data Dir** | `$XDG_DATA_HOME/vn.muoi.zaly` | `%APPDATA%\vn.muoi.zaly` | `~/Library/Application Support/vn.muoi.zaly` |
+| **Camera Capture** | `ffmpeg -f v4l2` (auto IR filter via sysfs/v4l2) | `ffmpeg -f dshow` (auto IR filter + UVC scaling) | `ffmpeg -f avfoundation` (`nv12` with `uyvy422` fallback) |
+| **Screen Share** | `xdg-desktop-portal` ScreenCast (PipeWire/GStreamer) + `x11grab` fallback | `ffmpeg -f gdigrab -i desktop` | `ffmpeg -f avfoundation` (`Capture screen 0`) |
+| **Sound Playback** | `gst-play-1.0` / `pw-play` / `paplay` / `aplay` | Windows MCI (`winmm.dll`) / `ffplay` (`CREATE_NO_WINDOW`) | `afplay` |
+| **Auto-Updater** | Atomic `rename()` on `.AppImage` / portable binary | Atomic `.old` swap + `.zip` extraction (`CREATE_NO_WINDOW`) | `.app.tar.gz` bundle swap + `open -n` |
+
+---
+
+## Local Packaging Builds
+
+### Linux (`.rpm`, `.deb`, `.AppImage`, `.tar.gz`)
+
+Linux packages are built into `dist/` by the Pure-Rust `cargo xtask package-linux` command using packaging metadata in `apps/zaly-desktop/Cargo.toml` and `packaging/linux/{zaly.desktop,vn.muoi.zaly.metainfo.xml}`.
+
+#### Fedora / RHEL (`.rpm`)
+```bash
+sudo dnf install -y gcc gcc-c++ cmake pkgconf-pkg-config rpm-build \
+  openssl-devel dbus-devel vulkan-loader-devel wayland-devel libxkbcommon-devel \
+  libxkbcommon-x11-devel libxcb-devel fontconfig-devel alsa-lib-devel opus-devel
+cargo xtask package-linux rpm
+```
+Note: `apps/zaly-desktop/build.rs` automatically resolves `/usr/lib64/libxkbcommon-x11.so.0` into `OUT_DIR` if `libxkbcommon-x11-devel` is not installed.
+
+#### Debian / Ubuntu (`.deb`)
+```bash
+sudo apt install -y cmake pkg-config dpkg-dev libssl-dev libdbus-1-dev \
+  libvulkan-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
+  libxcb1-dev libfontconfig1-dev libasound2-dev libopus-dev
+cargo xtask package-linux deb
+```
+
+#### Universal Linux (`.AppImage` & Portable `.tar.gz`)
+```bash
+# Requires appimagetool in PATH (otherwise stages dist/Zaly.AppDir)
+cargo xtask package-linux appimage tarball
+```
+Pass `--no-build` to reuse an existing `target/release/zaly` binary (`cargo xtask package-linux --no-build deb appimage tarball`).
+
+### Windows (`x86_64-pc-windows-msvc`, Windows 10 1903+ / Build `18362`)
+1. Install **Visual Studio Build Tools** (Desktop development with C++), **CMake** (for `opus-sys`), **Strawberry Perl** + **NASM** (for `bundled-sqlcipher-vendored-openssl`), and **Inno Setup 6** (for `Zaly-Setup-x64.exe`).
+2. Optionally install `ffmpeg` (`winget install Gyan.FFmpeg`) at runtime if using camera/screen capture in video calls.
+3. Build (`apps/zaly-desktop/build.rs` embeds `packaging/windows/zaly.rc` and `assets/branding/zaly.ico` into `zaly.exe` via `embed-resource`, paired with `gpui-pre`'s built-in `asInvoker`, `PerMonitorV2`, `SegmentHeap`, and Windows 10/11 `supportedOS` application manifest with zero duplicate `RT_MANIFEST`):
+   ```powershell
+   cargo build --release --bin zaly
+   & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "packaging\windows\zaly.iss"
+   ```
+   CI produces **both** `Zaly-Setup-x64.exe` (user-level install into `%LOCALAPPDATA%\Programs\Zaly` with Start Menu/Desktop shortcuts and Uninstaller — zero UAC required) **and** `zaly-windows-x64.zip` (Portable + Auto-Updater payload).
+
+### macOS (`aarch64-apple-darwin` / `x86_64-apple-darwin`)
+1. Install Xcode Command Line Tools and `cmake` (`libopus` is statically compiled from bundled source via `opusic-sys`, so no external `libopus.dylib` is required).
+2. Build:
+   ```bash
+   cargo build --release --bin zaly
+   ```
+   CI renders `packaging/macos/Info.plist.template` with `cargo xtask workspace-version`, converts `assets/branding/zaly.png` into `Zaly.icns`, ad-hoc signs `Zaly.app`, and emits both `Zaly-macos-<arch>.dmg` (with an `/Applications` symlink) and `Zaly-macos-<arch>.app.tar.gz` for in-app auto-updates.
+
+---
+
+## GitHub Actions CI & Auto-Updater Signing
+
+1. Generate an Ed25519 signing keypair once using Pure-Rust `xtask`:
+   ```bash
+   cargo xtask gen-updater-keys
+   ```
+2. Configure `UPDATER_SIGNING_KEY` and `UPDATER_PUBLIC_KEY` under **GitHub → Settings → Secrets and variables → Actions**.
+   - **Optional environment protection:** For multi-maintainer repositories, you may create a GitHub Actions `release` environment restricted to protected `v*` tags (with required reviewers), move `UPDATER_SIGNING_KEY` into that environment's secrets, and add `environment: release` to the `publish-release` job in `.github/workflows/release.yml`.
+3. **Manual test run (`workflow_dispatch`):**
+   - Open **Actions → Cross-Platform Release → Run workflow** and select target platforms to build and upload workflow artifacts for verification without signing or publishing a GitHub Release (`UPDATER_SIGNING_KEY` is never exposed outside `v*` tag releases).
+4. **Official release (`v*` tag):**
+   - Push a `v*` tag (e.g. `git tag v1.0.0 && git push origin v1.0.0`) to build all platforms with `ZALY_UPDATER_PUBKEY` embedded, verify via `ring` that `UPDATER_SIGNING_KEY` matches `UPDATER_PUBLIC_KEY`, generate signed `latest.json` + `SHA256SUMS.txt` (`cargo xtask release-manifest --require-signing`), and publish the GitHub Release automatically.

@@ -1,0 +1,22 @@
+[package]
+name = "zaly-ui"
+version.workspace = true
+edition.workspace = true
+description = "Pure GPUI design system and vertical feature-sliced views for Zaly"
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+zaly-state.workspace = true
+zalo-domain.workspace = true
+zalo-content.workspace = true
+zaly-assets.workspace = true
+accesskit.workspace = true
+gpui.workspace = true
+gpui-component.workspace = true
+time.workspace = true
+
+[lints]
+workspace = true

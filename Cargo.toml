@@ -1,0 +1,169 @@
+[workspace]
+resolver = "3"
+members = [
+    "apps/zaly-desktop",
+    "crates/zaly-assets",
+    "crates/zalo-domain",
+    "crates/zalo-content",
+    "crates/zalo-protocol",
+    "crates/zalo-storage",
+    "crates/zalo-rtc",
+    "crates/zaly-platform",
+    "crates/zalo-engine",
+    "crates/zalo-media",
+    "crates/zaly-state",
+    "crates/zaly-ui",
+    "xtask",
+]
+default-members = [
+    "apps/zaly-desktop",
+    "crates/zaly-assets",
+    "crates/zalo-domain",
+    "crates/zalo-content",
+    "crates/zalo-protocol",
+    "crates/zalo-storage",
+    "crates/zalo-rtc",
+    "crates/zaly-platform",
+    "crates/zalo-engine",
+    "crates/zalo-media",
+    "crates/zaly-state",
+    "crates/zaly-ui",
+]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2024"
+license = "GPL-3.0-only"
+authors = ["Muối"]
+repository = "https://github.com/zonprox/zaly"
+publish = false
+
+[workspace.lints.rust]
+# All 13 workspace crates enforce `#![deny(unsafe_code)]` at crate root; unavoidable FFI/OS
+# calls are isolated inside audited submodules of `zalo-media` and `zaly-platform`
+# (enforced by `cargo xtask arch-audit`).
+
+[workspace.lints.clippy]
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+
+[workspace.dependencies]
+# Internal workspace crates
+zaly-assets = { path = "crates/zaly-assets" }
+zalo-domain = { path = "crates/zalo-domain" }
+zalo-content = { path = "crates/zalo-content" }
+zalo-protocol = { path = "crates/zalo-protocol" }
+zalo-storage = { path = "crates/zalo-storage" }
+zalo-rtc = { path = "crates/zalo-rtc" }
+zaly-platform = { path = "crates/zaly-platform" }
+zalo-engine = { path = "crates/zalo-engine" }
+zalo-media = { path = "crates/zalo-media" }
+zaly-state = { path = "crates/zaly-state" }
+zaly-ui = { path = "crates/zaly-ui" }
+
+# External crates (latest stable, centralized)
+accesskit = "0.25.2"
+aes = "0.9"
+aes-gcm = "0.11"
+anyhow = "1"
+arboard = "3"
+argon2 = "0.6"
+base64 = "0.23"
+block2 = "0.6"
+calamine = { version = "0.40", default-features = false }
+cbc = { version = "0.2", features = ["alloc"] }
+chacha20poly1305 = "0.11"
+cpal = "0.18"
+csv = "1.4"
+ctr = "0.10"
+curve25519-dalek = "5"
+embed-resource = "3.0"
+fabric_av1 = "0.1"
+flate2 = "1"
+futures-lite = "2"
+futures-util = "0.3"
+getrandom = "0.4"
+gpui = { package = "gpui-pre", version = "=0.3.16" }
+gpui-component = { version = "0.13.0", default-features = false, features = ["gpui-pre"] }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.16" }
+hayro = "0.10"
+hayro-interpret = "0.10"
+hayro-syntax = "0.10"
+hex = "0.4"
+hkdf = "0.13"
+image = { version = "0.25", default-features = false }
+jxl-oxide = "0.12"
+keyring = "3"
+ksni = { version = "0.3", default-features = false, features = ["tokio"] }
+libc = "0.2"
+md-5 = "0.11"
+mimalloc = { version = "0.1", default-features = false }
+notify-rust = "4.19"
+objc2 = "0.6"
+objc2-app-kit = "0.3"
+objc2-foundation = "0.3"
+open = "5"
+openh264 = "0.9"
+opus = "0.4"
+qrcode = { version = "0.14", default-features = false }
+rand = "0.10"
+rand_chacha = "0.10"
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "system-proxy", "socks"] }
+resvg = "0.49"
+rfd = "0.18"
+ring = "0.17"
+roxmltree = "0.21"
+rusqlite = "0.44"
+rust_h264 = "0.6"
+rust_h265 = "0.4"
+rustls = { version = "0.23", default-features = false, features = ["ring", "logging", "std", "tls12"] }
+rusty_vp9 = "0.3"
+semver = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+smallvec = "1"
+symphonia = { version = "0.6", default-features = false, features = ["aac", "adpcm", "alac", "flac", "isomp4", "mkv", "mp3", "ogg", "opt-simd", "pcm", "vorbis", "wav"] }
+thiserror = "2"
+time = { version = "0.3", features = ["local-offset", "formatting", "macros"] }
+tokio = "1"
+tokio-tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+url = "2"
+usvg = "0.49"
+uuid = { version = "1", features = ["v4"] }
+vp8-decoder = "0.1"
+windows-sys = "0.61"
+zbus = { version = "6", default-features = false }
+zip = { version = "9.9", default-features = false, features = ["deflate"] }
+zstd = "0.13"
+
+[profile.dev]
+opt-level = 2
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 3
+debug = false
+
+[profile.test]
+opt-level = 0
+debug = "line-tables-only"
+
+[profile.test.package."*"]
+opt-level = 0
+debug = false
+
+[profile.test.package.argon2]
+opt-level = 2
+
+[profile.test.package.blake2]
+opt-level = 2
+
+[profile.release]
+strip = true
+opt-level = 3
+lto = "thin"
+codegen-units = 1

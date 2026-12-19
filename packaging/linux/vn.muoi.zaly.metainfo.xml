@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>vn.muoi.zaly</id>
+  <name>Zaly</name>
+  <summary>Pure-Rust GPU-accelerated desktop messaging &amp; calling client — by Muối</summary>
+  <summary xml:lang="vi">Ứng dụng nhắn tin &amp; gọi điện máy tính thuần Rust — Một sản phẩm của Muối</summary>
+  <developer id="vn.muoi">
+    <name>Muối</name>
+  </developer>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-only</project_license>
+  <description>
+    <p>
+      Zaly is a pure-Rust, GPU-accelerated desktop messaging and calling client built on GPUI
+      by Muối — delivering smooth native rendering, 1-on-1 and group audio/video calls,
+      Sync-v2 history import, ZStyle/RTF formatting, interactive group polls, and floating call alerts.
+    </p>
+    <p xml:lang="vi">
+      Zaly là ứng dụng nhắn tin &amp; gọi điện máy tính viết thuần bằng Rust trên GPUI,
+      một sản phẩm của Muối — hỗ trợ dựng đồ hoạ GPU mượt mà, gọi thoại/video 1-1 và nhóm,
+      đồng bộ lịch sử sync-v2, hiển thị ZStyle/RTF, bình chọn nhóm tương tác và thông báo cuộc gọi nổi.
+    </p>
+  </description>
+  <launchable type="desktop-id">zaly.desktop</launchable>
+  <provides>
+    <binary>zaly</binary>
+  </provides>
+  <categories>
+    <category>Network</category>
+    <category>InstantMessaging</category>
+  </categories>
+</component>

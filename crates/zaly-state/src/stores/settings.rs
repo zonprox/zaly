@@ -1,0 +1,176 @@
+//! Scoped GPUI entity store for shell settings, auto-updater state, quick-react preference, and display metrics.
+
+use gpui::EventEmitter;
+use zalo_domain::i18n::Lang;
+use zalo_domain::model::settings::{DisplayInfo, ShellSettings, ShellSettingsPatch, UpdateState};
+
+use super::types::AppEvent;
+
+#[derive(Debug, Default)]
+pub struct SettingsStore {
+    pub shell_settings: ShellSettings,
+    pub update_state: UpdateState,
+    pub quick_react_code: String,
+    pub display_info: DisplayInfo,
+    pub saved_anti_peek_preset: Option<[bool; 5]>,
+    /// Live OS window appearance (`true` = Dark / VibrantDark), synced from `window.appearance()`.
+    pub system_is_dark: bool,
+    /// Monotonic counter guarding async custom font loading/application against rapid overrides.
+    pub font_apply_seq: u64,
+}
+
+impl EventEmitter<AppEvent> for SettingsStore {}
+
+impl SettingsStore {
+    pub fn new(shell_settings: ShellSettings, update_state: UpdateState) -> Self {
+        let quick_react_code = resolve_quick_react_code(&shell_settings);
+        Self {
+            shell_settings,
+            update_state,
+            quick_react_code,
+            display_info: DisplayInfo::default(),
+            saved_anti_peek_preset: None,
+            system_is_dark: true,
+            font_apply_seq: 0,
+        }
+    }
+
+    /// Resolve whether the active UI theme is dark, honoring `"system"` via `system_is_dark`.
+    pub fn is_dark_effective(&self) -> bool {
+        match self
+            .shell_settings
+            .theme
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "light" => false,
+            "system" => self.system_is_dark,
+            _ => true,
+        }
+    }
+
+    /// Returns `true` when the pure-black `"oled"` theme variant is selected.
+    pub fn is_oled(&self) -> bool {
+        self.shell_settings
+            .theme
+            .trim()
+            .eq_ignore_ascii_case("oled")
+    }
+
+    pub fn lang(&self) -> Lang {
+        Lang::from_code(&self.shell_settings.lang)
+    }
+
+    pub fn apply_shell_settings(&mut self, settings: ShellSettings) {
+        self.quick_react_code = resolve_quick_react_code(&settings);
+        self.shell_settings = settings;
+        self.saved_anti_peek_preset = None;
+    }
+
+    /// Snapshot the 5 anti-peek flags `[preview, chat_content, avatars, names, info_panel]`.
+    pub fn anti_peek_mask(&self) -> [bool; 5] {
+        [
+            self.shell_settings.privacy_hide_preview,
+            self.shell_settings.privacy_hide_chat_content,
+            self.shell_settings.privacy_hide_avatars,
+            self.shell_settings.privacy_hide_names,
+            self.shell_settings.privacy_hide_info_panel,
+        ]
+    }
+
+    /// Compute a patch toggling anti-peek mode OFF (saving active flags) or ON (restoring preset).
+    pub fn compute_anti_peek_toggle_patch(&mut self) -> ShellSettingsPatch {
+        let target = if self.shell_settings.is_anti_peek_active() {
+            self.saved_anti_peek_preset = Some(self.anti_peek_mask());
+            [false; 5]
+        } else {
+            self.saved_anti_peek_preset
+                .take()
+                .filter(|preset| preset.iter().any(|&v| v))
+                .unwrap_or([true; 5])
+        };
+        ShellSettingsPatch {
+            privacy_hide_preview: Some(target[0]),
+            privacy_hide_chat_content: Some(target[1]),
+            privacy_hide_avatars: Some(target[2]),
+            privacy_hide_names: Some(target[3]),
+            privacy_hide_info_panel: Some(target[4]),
+            ..Default::default()
+        }
+    }
+}
+
+fn resolve_quick_react_code(settings: &ShellSettings) -> String {
+    if !settings.quick_react_default.is_empty() {
+        settings.quick_react_default.clone()
+    } else {
+        settings
+            .quick_react_bar
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "/-heart".to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn anti_peek_toggle_enables_all_then_saves_and_restores_partial_preset() {
+        let mut store = SettingsStore::new(ShellSettings::default(), UpdateState::default());
+        assert!(!store.shell_settings.is_anti_peek_active());
+        assert_eq!(store.anti_peek_mask(), [false; 5]);
+
+        // Inactive with no preset -> enables all 5.
+        let p_on = store.compute_anti_peek_toggle_patch();
+        let next = store.shell_settings.apply_patch(&p_on);
+        store.apply_shell_settings(next);
+        assert_eq!(store.anti_peek_mask(), [true; 5]);
+        assert!(store.saved_anti_peek_preset.is_none());
+
+        // Customize to a partial preset.
+        let custom = store.shell_settings.apply_patch(&ShellSettingsPatch {
+            privacy_hide_chat_content: Some(false),
+            privacy_hide_avatars: Some(false),
+            ..Default::default()
+        });
+        store.apply_shell_settings(custom);
+        assert_eq!(store.anti_peek_mask(), [true, false, false, true, true]);
+
+        // Toggle OFF -> saves partial preset and disables all 5.
+        let p_off = store.compute_anti_peek_toggle_patch();
+        let saved = store.saved_anti_peek_preset;
+        assert_eq!(saved, Some([true, false, false, true, true]));
+        let off_settings = store.shell_settings.apply_patch(&p_off);
+        store.apply_shell_settings(off_settings);
+        store.saved_anti_peek_preset = saved;
+        assert_eq!(store.anti_peek_mask(), [false; 5]);
+
+        // Toggle ON -> restores the saved partial preset.
+        let p_restore = store.compute_anti_peek_toggle_patch();
+        let restored = store.shell_settings.apply_patch(&p_restore);
+        store.apply_shell_settings(restored);
+        assert_eq!(store.anti_peek_mask(), [true, false, false, true, true]);
+        assert!(store.saved_anti_peek_preset.is_none());
+    }
+
+    #[test]
+    fn anti_peek_manual_patch_clears_stale_preset() {
+        let mut store = SettingsStore::new(ShellSettings::default(), UpdateState::default());
+        store.saved_anti_peek_preset = Some([true, false, false, false, false]);
+
+        let updated = store.shell_settings.apply_patch(&ShellSettingsPatch {
+            privacy_hide_names: Some(false),
+            ..Default::default()
+        });
+        store.apply_shell_settings(updated);
+        assert!(store.saved_anti_peek_preset.is_none());
+
+        // With empty/cleared preset, toggle ON enables all 5.
+        let p_on = store.compute_anti_peek_toggle_patch();
+        let all_on = store.shell_settings.apply_patch(&p_on);
+        assert_eq!(all_on.anti_peek_count(), 5);
+    }
+}
