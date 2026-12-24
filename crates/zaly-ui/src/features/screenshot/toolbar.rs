@@ -126,7 +126,13 @@ impl ScreenshotEditorView {
 
         // Compact stroke width stepper (- / value / +)
         row = row
-            .child(div().w(px(1.0)).h(px(18.0)).mx(px(2.0)).bg(pal.border_strong))
+            .child(
+                div()
+                    .w(px(1.0))
+                    .h(px(18.0))
+                    .mx(px(2.0))
+                    .bg(pal.border_strong),
+            )
             .child(
                 div()
                     .id("shot-sw-dec")
@@ -171,7 +177,13 @@ impl ScreenshotEditorView {
                     .child("+"),
             )
             // Undo / Redo
-            .child(div().w(px(1.0)).h(px(18.0)).mx(px(2.0)).bg(pal.border_strong))
+            .child(
+                div()
+                    .w(px(1.0))
+                    .h(px(18.0))
+                    .mx(px(2.0))
+                    .bg(pal.border_strong),
+            )
             .child(
                 div()
                     .id("shot-undo")
@@ -219,7 +231,13 @@ impl ScreenshotEditorView {
                     .child("↷"),
             )
             // Finish actions: Copy / Save / Attach / Send / Cancel
-            .child(div().w(px(1.0)).h(px(18.0)).mx(px(2.0)).bg(pal.border_strong))
+            .child(
+                div()
+                    .w(px(1.0))
+                    .h(px(18.0))
+                    .mx(px(2.0))
+                    .bg(pal.border_strong),
+            )
             .child(
                 div()
                     .id("shot-act-copy")
