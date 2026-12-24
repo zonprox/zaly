@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use gpui::prelude::*;
-use gpui::{Animation, AnimationExt as _, AnyElement, App, Window, div, px};
+use gpui::{Animation, AnimationExt as _, AnyElement, App, SharedString, Window, div, px};
 use zalo_domain::i18n::t;
 use zaly_state::{ActiveMenu, ActiveModal, AppRegistry, actions, runtime};
 
@@ -15,7 +15,8 @@ use crate::features::chat::rows::media_run_for_idx;
 use super::{
     CtxRowProps, MENU_W, MessageTargetKey, SUB_W, build_menu_ctx, clamp_submenu_pos,
     close_active_popovers, ctx_panel, ctx_row, ctx_sep, live_viewport, media_menu_of, menu_h,
-    menu_items, more_items, open_quick_react_menu, popover_backdrop, resolve_message_menu_target,
+    menu_items_for_tile, more_items, open_quick_react_menu, popover_backdrop,
+    resolve_message_menu_target,
 };
 
 fn run_msg_action(
@@ -23,6 +24,7 @@ fn run_msg_action(
     flag: &'static str,
     anchor_x: f64,
     anchor_y: f64,
+    single_tile: bool,
     cx: &mut App,
 ) {
     close_active_popovers(cx);
@@ -40,8 +42,26 @@ fn run_msg_action(
     match flag {
         "reply" => actions::message_archive::reply_to_msg(idx, cx),
         "forward" => {
-            if let Some(msg) = msg_opt {
-                actions::message::open_forward_for_message(msg, Some(idx), cx);
+            if single_tile {
+                if let Some(msg) = msg_opt {
+                    actions::message::open_forward_for_message(msg, Some(idx), cx);
+                }
+            } else {
+                let offset = local_offset_for(Some(cx));
+                let run = {
+                    let ch = reg.chat.read(cx);
+                    let is_group = reg
+                        .conversation
+                        .read(cx)
+                        .active_thread()
+                        .is_some_and(|th| th.group);
+                    media_run_for_idx(&ch.messages, is_group, idx, offset)
+                };
+                if run.len() > 1 {
+                    actions::message::open_forward_for_indices(&run, cx);
+                } else if let Some(msg) = msg_opt {
+                    actions::message::open_forward_for_message(msg, Some(idx), cx);
+                }
             }
         }
         "copy" => actions::message_archive::copy_msg(idx, cx),
@@ -119,6 +139,15 @@ fn run_msg_action(
             }
         }
         "save" => {
+            if single_tile {
+                if let Some(mm) = media {
+                    actions::media::save_single_album_tile(mm.url, mm.name, cx);
+                }
+            } else {
+                crate::features::chat::bubbles::save_album_or_msg_media(idx, cx);
+            }
+        }
+        "save_all" => {
             crate::features::chat::bubbles::save_album_or_msg_media(idx, cx);
         }
         "savedoc" => {
@@ -159,8 +188,14 @@ fn run_msg_action(
 pub fn render_message_menu(window: &mut Window, cx: &mut App) -> Option<AnyElement> {
     let reg = AppRegistry::cloned(cx);
     let offset = local_offset_for(Some(cx));
-    let (raw_idx, raw_x, raw_y, more_open) = match reg.overlay.read(cx).active_menu {
-        Some(ActiveMenu::Message { idx, x, y, more }) => (idx, x, y, more),
+    let (raw_idx, raw_x, raw_y, more_open, single_tile) = match reg.overlay.read(cx).active_menu {
+        Some(ActiveMenu::Message {
+            idx,
+            x,
+            y,
+            more,
+            single_tile,
+        }) => (idx, x, y, more, single_tile),
         _ => return None,
     };
     let Some((idx, target)) = resolve_message_menu_target(raw_idx, cx) else {
@@ -185,7 +220,8 @@ pub fn render_message_menu(window: &mut Window, cx: &mut App) -> Option<AnyEleme
         )
     };
 
-    let items = menu_items(&ctx);
+    let items = menu_items_for_tile(&ctx, single_tile, album_len);
+    let display_album_len = if single_tile { 1 } else { album_len };
     let seps = usize::from(items.contains(&"delete"));
     let est_h = menu_h(items.len(), seps);
     let (mx, my) = clamp_popover_pos(raw_x + 4.0, raw_y + 4.0, MENU_W, est_h, vp);
@@ -202,9 +238,14 @@ pub fn render_message_menu(window: &mut Window, cx: &mut App) -> Option<AnyEleme
 
     let mut panel = ctx_panel(mx, my, MENU_W as f32, pal);
 
-    for flag in &items {
+    let act_row = |id: &'static str,
+                   kind: IconKind,
+                   label: SharedString,
+                   danger: bool,
+                   flag: &'static str| {
         let ov_h = reg.overlay.clone();
-        let close_more_hover = move |hovered: &bool, _w: &mut Window, cx: &mut App| {
+        let target_c = target.clone();
+        let on_hover = Box::new(move |hovered: &bool, _w: &mut Window, cx: &mut App| {
             if *hovered {
                 let is_more = matches!(
                     ov_h.read(cx).active_menu,
@@ -219,105 +260,87 @@ pub fn render_message_menu(window: &mut Window, cx: &mut App) -> Option<AnyEleme
                     });
                 }
             }
-        };
+        });
+        ctx_row(
+            CtxRowProps {
+                id: id.into(),
+                kind,
+                label,
+                danger,
+                has_chevron: false,
+                active: false,
+                pal,
+                on_hover: Some(on_hover),
+            },
+            move |_, cx| {
+                run_msg_action(
+                    target_c.clone(),
+                    flag,
+                    mx as f64,
+                    my as f64,
+                    single_tile,
+                    cx,
+                )
+            },
+        )
+    };
 
+    for flag in &items {
         match *flag {
             "reply" => {
-                let target_c = target.clone();
-                panel = panel.child(ctx_row(
-                    CtxRowProps {
-                        id: "mctx-reply".into(),
-                        kind: IconKind::Reply,
-                        label: t(lang, "Trả lời", "Reply").into(),
-                        danger: false,
-                        has_chevron: false,
-                        active: false,
-                        pal,
-                        on_hover: Some(Box::new(close_more_hover)),
-                    },
-                    move |_, cx| {
-                        run_msg_action(target_c.clone(), "reply", mx as f64, my as f64, cx)
-                    },
+                panel = panel.child(act_row(
+                    "mctx-reply",
+                    IconKind::Reply,
+                    t(lang, "Trả lời", "Reply").into(),
+                    false,
+                    "reply",
                 ));
             }
             "copy" => {
-                let target_c = target.clone();
                 let is_img_msg = ctx.media.as_ref().is_some_and(|m| m.label == "photo");
-                panel = panel.child(ctx_row(
-                    CtxRowProps {
-                        id: "mctx-copy".into(),
-                        kind: IconKind::Copy,
-                        label: if is_img_msg {
-                            t(lang, "Copy hình ảnh", "Copy image")
-                        } else {
-                            t(lang, "Copy tin nhắn", "Copy message")
-                        }
-                        .into(),
-                        danger: false,
-                        has_chevron: false,
-                        active: false,
-                        pal,
-                        on_hover: Some(Box::new(close_more_hover)),
-                    },
-                    move |_, cx| run_msg_action(target_c.clone(), "copy", mx as f64, my as f64, cx),
+                let lbl = if is_img_msg {
+                    t(lang, "Copy hình ảnh", "Copy image")
+                } else {
+                    t(lang, "Copy tin nhắn", "Copy message")
+                };
+                panel = panel.child(act_row(
+                    "mctx-copy",
+                    IconKind::Copy,
+                    lbl.into(),
+                    false,
+                    "copy",
                 ));
             }
             "react" => {
-                let target_c = target.clone();
-                panel = panel.child(ctx_row(
-                    CtxRowProps {
-                        id: "mctx-react".into(),
-                        kind: IconKind::Smile,
-                        label: t(lang, "Thả cảm xúc", "React").into(),
-                        danger: false,
-                        has_chevron: false,
-                        active: false,
-                        pal,
-                        on_hover: Some(Box::new(close_more_hover)),
-                    },
-                    move |_, cx| {
-                        run_msg_action(target_c.clone(), "react", mx as f64, my as f64, cx)
-                    },
+                panel = panel.child(act_row(
+                    "mctx-react",
+                    IconKind::Smile,
+                    t(lang, "Thả cảm xúc", "React").into(),
+                    false,
+                    "react",
                 ));
             }
             "forward" => {
-                let target_c = target.clone();
-                panel = panel.child(ctx_row(
-                    CtxRowProps {
-                        id: "mctx-forward".into(),
-                        kind: IconKind::Forward,
-                        label: t(lang, "Chuyển tiếp", "Forward").into(),
-                        danger: false,
-                        has_chevron: false,
-                        active: false,
-                        pal,
-                        on_hover: Some(Box::new(close_more_hover)),
-                    },
-                    move |_, cx| {
-                        run_msg_action(target_c.clone(), "forward", mx as f64, my as f64, cx)
-                    },
+                panel = panel.child(act_row(
+                    "mctx-forward",
+                    IconKind::Forward,
+                    t(lang, "Chuyển tiếp", "Forward").into(),
+                    false,
+                    "forward",
                 ));
             }
             "select" => {
-                let target_c = target.clone();
-                panel = panel.child(ctx_row(
-                    CtxRowProps {
-                        id: "mctx-select".into(),
-                        kind: IconKind::CheckSquare,
-                        label: t(lang, "Chọn nhiều tin nhắn", "Select multiple messages").into(),
-                        danger: false,
-                        has_chevron: false,
-                        active: false,
-                        pal,
-                        on_hover: Some(Box::new(close_more_hover)),
-                    },
-                    move |_, cx| {
-                        run_msg_action(target_c.clone(), "select", mx as f64, my as f64, cx)
-                    },
+                panel = panel.child(act_row(
+                    "mctx-select",
+                    IconKind::CheckSquare,
+                    t(lang, "Chọn nhiều tin nhắn", "Select multiple messages").into(),
+                    false,
+                    "select",
                 ));
             }
             "copypoll" => {
                 let poll = ctx.poll.clone().unwrap_or_default();
+                let ov_h = reg.overlay.clone();
                 panel = panel.child(ctx_row(
                     CtxRowProps {
                         id: "mctx-copypoll".into(),
@@ -327,7 +350,19 @@ pub fn render_message_menu(window: &mut Window, cx: &mut App) -> Option<AnyEleme
                         has_chevron: false,
                         active: false,
                         pal,
-                        on_hover: Some(Box::new(close_more_hover)),
+                        on_hover: Some(Box::new(move |hovered: &bool, _, cx| {
+                            if *hovered {
+                                ov_h.update(cx, |o, cx| {
+                                    if let Some(ActiveMenu::Message { more, .. }) =
+                                        &mut o.active_menu
+                                        && *more
+                                    {
+                                        *more = false;
+                                        cx.notify();
+                                    }
+                                });
+                            }
+                        })),
                     },
                     move |_, cx| {
                         close_active_popovers(cx);
@@ -336,7 +371,6 @@ pub fn render_message_menu(window: &mut Window, cx: &mut App) -> Option<AnyEleme
                 ));
             }
             "open" => {
-                let target_c = target.clone();
                 let media_lbl = match ctx.media.as_ref().map(|mm| mm.label) {
                     Some("photo") => t(lang, "ảnh", "photo"),
                     Some("video") => t(lang, "video", "video"),
@@ -346,188 +380,125 @@ pub fn render_message_menu(window: &mut Window, cx: &mut App) -> Option<AnyEleme
                     Some("link") => t(lang, "liên kết", "link"),
                     _ => t(lang, "media", "media"),
                 };
-                panel = panel.child(ctx_row(
-                    CtxRowProps {
-                        id: "mctx-open".into(),
-                        kind: IconKind::ExternalLink,
-                        label: format!("{} {media_lbl}", t(lang, "Mở", "Open")).into(),
-                        danger: false,
-                        has_chevron: false,
-                        active: false,
-                        pal,
-                        on_hover: Some(Box::new(close_more_hover)),
-                    },
-                    move |_, cx| run_msg_action(target_c.clone(), "open", mx as f64, my as f64, cx),
+                panel = panel.child(act_row(
+                    "mctx-open",
+                    IconKind::ExternalLink,
+                    format!("{} {media_lbl}", t(lang, "Mở", "Open")).into(),
+                    false,
+                    "open",
                 ));
             }
             "copylink" => {
-                let target_c = target.clone();
-                panel = panel.child(ctx_row(
-                    CtxRowProps {
-                        id: "mctx-copylink".into(),
-                        kind: IconKind::Link,
-                        label: t(lang, "Copy liên kết", "Copy link").into(),
-                        danger: false,
-                        has_chevron: false,
-                        active: false,
-                        pal,
-                        on_hover: Some(Box::new(close_more_hover)),
-                    },
-                    move |_, cx| {
-                        run_msg_action(target_c.clone(), "copylink", mx as f64, my as f64, cx)
-                    },
+                panel = panel.child(act_row(
+                    "mctx-copylink",
+                    IconKind::Link,
+                    t(lang, "Copy liên kết", "Copy link").into(),
+                    false,
+                    "copylink",
                 ));
             }
             "ocr" => {
-                let target_c = target.clone();
-                panel = panel.child(ctx_row(
-                    CtxRowProps {
-                        id: "mctx-ocr".into(),
-                        kind: IconKind::Sparkles,
-                        label: t(lang, "Đọc chữ từ ảnh (OCR)", "Extract text (OCR)").into(),
-                        danger: false,
-                        has_chevron: false,
-                        active: false,
-                        pal,
-                        on_hover: Some(Box::new(close_more_hover)),
-                    },
-                    move |_, cx| run_msg_action(target_c.clone(), "ocr", mx as f64, my as f64, cx),
+                panel = panel.child(act_row(
+                    "mctx-ocr",
+                    IconKind::Sparkles,
+                    t(lang, "Đọc chữ từ ảnh (OCR)", "Extract text (OCR)").into(),
+                    false,
+                    "ocr",
                 ));
             }
             "save" => {
-                let target_c = target.clone();
-                let save_lbl = if album_len > 1 {
+                let save_lbl = if display_album_len > 1 {
                     if lang.is_en() {
-                        format!("Save all ({album_len})")
+                        format!("Save all ({display_album_len})")
                     } else {
-                        format!("Lưu tất cả ({album_len})")
+                        format!("Lưu tất cả ({display_album_len})")
                     }
                 } else {
                     t(lang, "Lưu về máy", "Save to device").to_string()
                 };
-                panel = panel.child(ctx_row(
-                    CtxRowProps {
-                        id: "mctx-save".into(),
-                        kind: IconKind::Download,
-                        label: save_lbl.into(),
-                        danger: false,
-                        has_chevron: false,
-                        active: false,
-                        pal,
-                        on_hover: Some(Box::new(close_more_hover)),
-                    },
-                    move |_, cx| run_msg_action(target_c.clone(), "save", mx as f64, my as f64, cx),
+                panel = panel.child(act_row(
+                    "mctx-save",
+                    IconKind::Download,
+                    save_lbl.into(),
+                    false,
+                    "save",
+                ));
+            }
+            "save_all" => {
+                let save_lbl = if lang.is_en() {
+                    format!("Save all ({album_len})")
+                } else {
+                    format!("Lưu tất cả ({album_len})")
+                };
+                panel = panel.child(act_row(
+                    "mctx-save-all",
+                    IconKind::Download,
+                    save_lbl.into(),
+                    false,
+                    "save_all",
                 ));
             }
             "pin" => {
-                let target_c = target.clone();
-                panel = panel.child(ctx_row(
-                    CtxRowProps {
-                        id: "mctx-pin".into(),
-                        kind: IconKind::Pin,
-                        label: t(lang, "Ghim tin nhắn", "Pin message").into(),
-                        danger: false,
-                        has_chevron: false,
-                        active: false,
-                        pal,
-                        on_hover: Some(Box::new(close_more_hover)),
-                    },
-                    move |_, cx| run_msg_action(target_c.clone(), "pin", mx as f64, my as f64, cx),
+                panel = panel.child(act_row(
+                    "mctx-pin",
+                    IconKind::Pin,
+                    t(lang, "Ghim tin nhắn", "Pin message").into(),
+                    false,
+                    "pin",
                 ));
             }
             "star" => {
-                let target_c = target.clone();
-                panel = panel.child(ctx_row(
-                    CtxRowProps {
-                        id: "mctx-star".into(),
-                        kind: if ctx.starred {
-                            IconKind::StarFilled
-                        } else {
-                            IconKind::Star
-                        },
-                        label: if ctx.starred {
-                            t(lang, "Bỏ đánh dấu", "Unstar message")
-                        } else {
-                            t(lang, "Đánh dấu tin nhắn", "Star message")
-                        }
-                        .into(),
-                        danger: false,
-                        has_chevron: false,
-                        active: false,
-                        pal,
-                        on_hover: Some(Box::new(close_more_hover)),
+                panel = panel.child(act_row(
+                    "mctx-star",
+                    if ctx.starred {
+                        IconKind::StarFilled
+                    } else {
+                        IconKind::Star
                     },
-                    move |_, cx| run_msg_action(target_c.clone(), "star", mx as f64, my as f64, cx),
+                    if ctx.starred {
+                        t(lang, "Bỏ đánh dấu", "Unstar message")
+                    } else {
+                        t(lang, "Đánh dấu tin nhắn", "Star message")
+                    }
+                    .into(),
+                    false,
+                    "star",
                 ));
             }
             "remind" => {
-                let target_c = target.clone();
-                panel = panel.child(ctx_row(
-                    CtxRowProps {
-                        id: "mctx-remind".into(),
-                        kind: IconKind::Clock,
-                        label: t(lang, "Nhắc hẹn (+10′)", "Remind (+10m)").into(),
-                        danger: false,
-                        has_chevron: false,
-                        active: false,
-                        pal,
-                        on_hover: Some(Box::new(close_more_hover)),
-                    },
-                    move |_, cx| {
-                        run_msg_action(target_c.clone(), "remind", mx as f64, my as f64, cx)
-                    },
+                panel = panel.child(act_row(
+                    "mctx-remind",
+                    IconKind::Clock,
+                    t(lang, "Nhắc hẹn (+10′)", "Remind (+10m)").into(),
+                    false,
+                    "remind",
                 ));
             }
             "todo" => {
-                let target_c = target.clone();
-                panel = panel.child(ctx_row(
-                    CtxRowProps {
-                        id: "mctx-todo".into(),
-                        kind: IconKind::Check,
-                        label: t(lang, "Giao việc từ tin nhắn", "Create To-Do from message").into(),
-                        danger: false,
-                        has_chevron: false,
-                        active: false,
-                        pal,
-                        on_hover: Some(Box::new(close_more_hover)),
-                    },
-                    move |_, cx| run_msg_action(target_c.clone(), "todo", mx as f64, my as f64, cx),
+                panel = panel.child(act_row(
+                    "mctx-todo",
+                    IconKind::Check,
+                    t(lang, "Giao việc từ tin nhắn", "Create To-Do from message").into(),
+                    false,
+                    "todo",
                 ));
             }
             "viewreact" => {
-                let target_c = target.clone();
-                panel = panel.child(ctx_row(
-                    CtxRowProps {
-                        id: "mctx-viewreact".into(),
-                        kind: IconKind::Heart,
-                        label: t(lang, "Xem cảm xúc", "View reactions").into(),
-                        danger: false,
-                        has_chevron: false,
-                        active: false,
-                        pal,
-                        on_hover: Some(Box::new(close_more_hover)),
-                    },
-                    move |_, cx| {
-                        run_msg_action(target_c.clone(), "viewreact", mx as f64, my as f64, cx)
-                    },
+                panel = panel.child(act_row(
+                    "mctx-viewreact",
+                    IconKind::Heart,
+                    t(lang, "Xem cảm xúc", "View reactions").into(),
+                    false,
+                    "viewreact",
                 ));
             }
             "detail" => {
-                let target_c = target.clone();
-                panel = panel.child(ctx_row(
-                    CtxRowProps {
-                        id: "mctx-detail".into(),
-                        kind: IconKind::Info,
-                        label: t(lang, "Xem chi tiết", "View details").into(),
-                        danger: false,
-                        has_chevron: false,
-                        active: false,
-                        pal,
-                        on_hover: Some(Box::new(close_more_hover)),
-                    },
-                    move |_, cx| {
-                        run_msg_action(target_c.clone(), "detail", mx as f64, my as f64, cx)
-                    },
+                panel = panel.child(act_row(
+                    "mctx-detail",
+                    IconKind::Info,
+                    t(lang, "Xem chi tiết", "View details").into(),
+                    false,
+                    "detail",
                 ));
             }
             "more" => {
@@ -567,30 +538,21 @@ pub fn render_message_menu(window: &mut Window, cx: &mut App) -> Option<AnyEleme
                 ));
             }
             "delete" => {
-                let target_c = target.clone();
-                let del_lbl = if album_len > 1 {
+                let del_lbl = if display_album_len > 1 {
                     if lang.is_en() {
-                        format!("Delete all ({album_len}) for me")
+                        format!("Delete all ({display_album_len}) for me")
                     } else {
-                        format!("Xóa tất cả ({album_len}) ở phía tôi")
+                        format!("Xóa tất cả ({display_album_len}) ở phía tôi")
                     }
                 } else {
                     t(lang, "Xóa chỉ ở phía tôi", "Delete for me only").to_string()
                 };
-                panel = panel.child(ctx_sep(pal)).child(ctx_row(
-                    CtxRowProps {
-                        id: "mctx-delete".into(),
-                        kind: IconKind::Trash,
-                        label: del_lbl.into(),
-                        danger: true,
-                        has_chevron: false,
-                        active: false,
-                        pal,
-                        on_hover: Some(Box::new(close_more_hover)),
-                    },
-                    move |_, cx| {
-                        run_msg_action(target_c.clone(), "delete", mx as f64, my as f64, cx)
-                    },
+                panel = panel.child(ctx_sep(pal)).child(act_row(
+                    "mctx-delete",
+                    IconKind::Trash,
+                    del_lbl.into(),
+                    true,
+                    "delete",
                 ));
             }
             _ => {}
@@ -636,7 +598,14 @@ pub fn render_message_menu(window: &mut Window, cx: &mut App) -> Option<AnyEleme
                             on_hover: None,
                         },
                         move |_, cx| {
-                            run_msg_action(target_c.clone(), "savedoc", mx as f64, my as f64, cx)
+                            run_msg_action(
+                                target_c.clone(),
+                                "savedoc",
+                                mx as f64,
+                                my as f64,
+                                single_tile,
+                                cx,
+                            )
                         },
                     ));
                 }
@@ -654,7 +623,14 @@ pub fn render_message_menu(window: &mut Window, cx: &mut App) -> Option<AnyEleme
                             on_hover: None,
                         },
                         move |_, cx| {
-                            run_msg_action(target_c.clone(), "remind", mx as f64, my as f64, cx)
+                            run_msg_action(
+                                target_c.clone(),
+                                "remind",
+                                mx as f64,
+                                my as f64,
+                                single_tile,
+                                cx,
+                            )
                         },
                     ));
                 }
@@ -672,7 +648,14 @@ pub fn render_message_menu(window: &mut Window, cx: &mut App) -> Option<AnyEleme
                             on_hover: None,
                         },
                         move |_, cx| {
-                            run_msg_action(target_c.clone(), "detail", mx as f64, my as f64, cx)
+                            run_msg_action(
+                                target_c.clone(),
+                                "detail",
+                                mx as f64,
+                                my as f64,
+                                single_tile,
+                                cx,
+                            )
                         },
                     ));
                 }
@@ -699,17 +682,24 @@ pub fn render_message_menu(window: &mut Window, cx: &mut App) -> Option<AnyEleme
                             on_hover: None,
                         },
                         move |_, cx| {
-                            run_msg_action(target_c.clone(), "hidemsg", mx as f64, my as f64, cx)
+                            run_msg_action(
+                                target_c.clone(),
+                                "hidemsg",
+                                mx as f64,
+                                my as f64,
+                                single_tile,
+                                cx,
+                            )
                         },
                     ));
                 }
                 "trashmsg" => {
                     let target_c = target.clone();
-                    let trash_lbl = if album_len > 1 {
+                    let trash_lbl = if display_album_len > 1 {
                         if lang.is_en() {
-                            format!("Move all ({album_len}) to Trash")
+                            format!("Move all ({display_album_len}) to Trash")
                         } else {
-                            format!("Chuyển tất cả ({album_len}) vào Thùng rác")
+                            format!("Chuyển tất cả ({display_album_len}) vào Thùng rác")
                         }
                     } else {
                         t(lang, "Chuyển vào Thùng rác", "Move to Trash").to_string()
@@ -726,17 +716,24 @@ pub fn render_message_menu(window: &mut Window, cx: &mut App) -> Option<AnyEleme
                             on_hover: None,
                         },
                         move |_, cx| {
-                            run_msg_action(target_c.clone(), "trashmsg", mx as f64, my as f64, cx)
+                            run_msg_action(
+                                target_c.clone(),
+                                "trashmsg",
+                                mx as f64,
+                                my as f64,
+                                single_tile,
+                                cx,
+                            )
                         },
                     ));
                 }
                 "recall" => {
                     let target_c = target.clone();
-                    let rec_lbl = if album_len > 1 {
+                    let rec_lbl = if display_album_len > 1 {
                         if lang.is_en() {
-                            format!("Recall all ({album_len})")
+                            format!("Recall all ({display_album_len})")
                         } else {
-                            format!("Thu hồi tất cả ({album_len})")
+                            format!("Thu hồi tất cả ({display_album_len})")
                         }
                     } else {
                         t(lang, "Thu hồi", "Recall").to_string()
@@ -753,7 +750,14 @@ pub fn render_message_menu(window: &mut Window, cx: &mut App) -> Option<AnyEleme
                             on_hover: None,
                         },
                         move |_, cx| {
-                            run_msg_action(target_c.clone(), "recall", mx as f64, my as f64, cx)
+                            run_msg_action(
+                                target_c.clone(),
+                                "recall",
+                                mx as f64,
+                                my as f64,
+                                single_tile,
+                                cx,
+                            )
                         },
                     ));
                 }

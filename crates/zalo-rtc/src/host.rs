@@ -1,11 +1,12 @@
 //! Host abstraction decoupling `zalo-rtc` from `AppCore`, `zalo-storage`, and UI layers.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 use zalo_domain::config::ZaloCoreConfig;
 use zalo_domain::events::DomainEvent;
 use zalo_domain::i18n::Lang;
+use zalo_domain::model::call::VideoEffectsConfig;
 use zalo_protocol::context::{PC_API_TYPE, PC_API_VERSION};
 use zalo_protocol::http;
 
@@ -63,6 +64,21 @@ pub trait RtcHost: Send + Sync + 'static {
 
     fn lang(&self) -> Lang {
         Lang::Vi
+    }
+
+    fn noise_suppression_enabled(&self) -> bool {
+        true
+    }
+
+    fn video_effects(&self) -> VideoEffectsConfig {
+        VideoEffectsConfig::default()
+    }
+
+    fn selfie_seg_model_path(&self) -> PathBuf {
+        self.data_dir()
+            .join("models")
+            .join("selfie_seg_v1")
+            .join("model.onnx")
     }
 }
 

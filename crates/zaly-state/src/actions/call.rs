@@ -94,6 +94,7 @@ pub fn start_call_with_peer(
     }
 
     let guard = reg.session_guard(cx);
+    crate::actions::call_devices::stop_all_device_tests(cx);
 
     reg.call.update(cx, |c, cx| {
         c.call_state = Some(CallUi {
@@ -128,9 +129,13 @@ pub fn start_call_with_peer(
         let engine = Arc::clone(&reg.engine);
         let peer_bg = peer_uid.clone();
         let res = spawn_bg(async move {
-            tokio::task::spawn_blocking(move || engine.calls().invite(&peer_bg, video))
-                .await
-                .map_err(|e| e.to_string())?
+            tokio::task::spawn_blocking(move || {
+                engine.calls().stop_audio_test();
+                engine.calls().stop_camera_preview();
+                engine.calls().invite(&peer_bg, video)
+            })
+            .await
+            .map_err(|e| e.to_string())?
         })
         .await;
         match res {
@@ -194,6 +199,7 @@ pub fn call_accept_opts(video: bool, start_muted: bool, start_cam_off: bool, cx:
     };
     reg.platform.sound_service().stop_ringtone_loop();
     reg.platform.close_incoming_call_notification();
+    crate::actions::call_devices::stop_all_device_tests(cx);
 
     let effective_cam_off = !video || start_cam_off;
     let guard = reg.session_guard(cx);
@@ -214,6 +220,8 @@ pub fn call_accept_opts(video: bool, start_muted: bool, start_cam_off: bool, cx:
         let cid_str = call_id.to_string();
         let res = spawn_bg(async move {
             tokio::task::spawn_blocking(move || {
+                engine.calls().stop_audio_test();
+                engine.calls().stop_camera_preview();
                 engine
                     .calls()
                     .accept_with_options(&cid_str, effective_cam_off)?;
@@ -268,6 +276,7 @@ pub fn call_decline(cx: &mut App) {
     };
     reg.platform.sound_service().stop_ringtone_loop();
     reg.platform.close_incoming_call_notification();
+    crate::actions::call_devices::stop_all_device_tests(cx);
 
     let guard = reg.session_guard(cx);
     reg.call.update(cx, |c, cx| {
@@ -339,6 +348,7 @@ pub fn call_hangup(cx: &mut App) {
     };
     reg.platform.sound_service().stop_ringtone_loop();
     reg.platform.close_incoming_call_notification();
+    crate::actions::call_devices::stop_all_device_tests(cx);
 
     let guard = reg.session_guard(cx);
     reg.call.update(cx, |c, cx| {

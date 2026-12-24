@@ -194,11 +194,16 @@ impl ContactsPaneView {
                                             if is_locked_hidden_thread(&gid_leave, cx) {
                                                 return;
                                             }
-                                            actions::group::group_leave_now(
-                                                gid_leave.clone(),
-                                                gname_leave.clone(),
-                                                cx,
-                                            );
+                                            AppRegistry::cloned(cx).overlay.update(cx, |o, cx| {
+                                                o.open_modal(
+                                                    zaly_state::ActiveModal::ConfirmThreadAction {
+                                                        tid: gid_leave.clone(),
+                                                        kind: "leave".to_string(),
+                                                        label: gname_leave.clone(),
+                                                    },
+                                                );
+                                                cx.notify();
+                                            });
                                         },
                                     )),
                             ),

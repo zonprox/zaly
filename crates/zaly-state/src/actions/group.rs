@@ -153,7 +153,7 @@ pub fn group_kick_member_now(gid: String, member_uid: String, member_name: Strin
     .detach();
 }
 
-pub fn group_leave_now(gid: String, name: String, cx: &mut App) {
+pub fn group_leave_now(gid: String, name: String, silent: bool, delete_after: bool, cx: &mut App) {
     let reg = AppRegistry::cloned(cx);
     if !reg.logged_in(cx) {
         return;
@@ -163,7 +163,17 @@ pub fn group_leave_now(gid: String, name: String, cx: &mut App) {
     cx.spawn(async move |cx: &mut AsyncApp| {
         let engine = Arc::clone(&reg.engine);
         let gid_bg = gid.clone();
-        let res = spawn_bg(async move { engine.social().group_leave(&gid_bg, false).await }).await;
+        let res = spawn_bg(async move {
+            engine.social().group_leave(&gid_bg, silent).await?;
+            if delete_after {
+                let _ = engine
+                    .messaging()
+                    .delete_conversation_after_leave(&gid_bg)
+                    .await;
+            }
+            Ok::<(), String>(())
+        })
+        .await;
         match res {
             Ok(Ok(())) => {
                 let valid = cx.update(|cx| {
@@ -171,18 +181,40 @@ pub fn group_leave_now(gid: String, name: String, cx: &mut App) {
                         return false;
                     }
                     let lang = reg.lang(cx);
-                    let was_active = reg.conversation.update(cx, |c, cx| {
-                        if c.active.as_deref() == Some(gid.as_str()) {
-                            c.active = None;
-                            cx.notify();
-                            true
-                        } else {
-                            false
+                    if delete_after {
+                        let was_active = reg.conversation.update(cx, |c, cx| {
+                            c.threads.retain(|th| th.id != gid);
+                            if c.active.as_deref() == Some(gid.as_str()) {
+                                c.active = None;
+                                cx.notify();
+                                true
+                            } else {
+                                cx.notify();
+                                false
+                            }
+                        });
+                        if was_active {
+                            reg.chat.update(cx, |c, cx| {
+                                c.reset();
+                                cx.notify();
+                            });
+                            let temps = reg.composer.update(cx, |c, cx| {
+                                let temps = c.drain_tracked_paste_temps();
+                                c.reset();
+                                cx.notify();
+                                temps
+                            });
+                            crate::runtime::cleanup_paste_temp_files_bg(temps);
+                            reg.info.update(cx, |i, cx| {
+                                i.reset();
+                                cx.notify();
+                            });
                         }
-                    });
-                    if was_active {
+                    } else {
                         reg.info.update(cx, |i, cx| {
-                            i.show_info = false;
+                            if i.group_info.id == gid {
+                                i.show_info = false;
+                            }
                             cx.notify();
                         });
                     }

@@ -96,7 +96,11 @@ fn strip_query_and_fragment(raw: &str) -> &str {
 fn has_explicit_extension(name: &str) -> bool {
     let file_name = name.rsplit(['/', '\\']).next().unwrap_or(name);
     if let Some((stem, ext)) = file_name.rsplit_once('.') {
-        !stem.is_empty() && !ext.is_empty() && ext.len() <= 16
+        !stem.is_empty()
+            && !ext.is_empty()
+            && ext.len() <= 10
+            && ext.chars().all(|c| c.is_ascii_alphanumeric())
+            && !ext.chars().all(|c| c.is_ascii_digit())
     } else {
         false
     }
@@ -242,6 +246,8 @@ pub enum DocumentPreviewError {
     EncryptedOrUnsupported(String),
     #[error("network error: {0}")]
     Network(String),
+    #[error("file has expired or is no longer available on the server (HTTP 404/410)")]
+    Expired,
     #[error("failed to parse document: {0}")]
     Parse(String),
 }
@@ -305,6 +311,14 @@ impl DocumentPreviewError {
                     format!("Không thể tải tài liệu ({detail}).")
                 }
             }
+            Self::Expired => {
+                if lang.is_en() {
+                    "File has expired or is no longer available on the server (HTTP 404/410)"
+                        .to_string()
+                } else {
+                    "Tệp đã hết hạn hoặc không còn tồn tại trên máy chủ (HTTP 404/410)".to_string()
+                }
+            }
             Self::Parse(detail) => {
                 if lang.is_en() {
                     format!("Unable to parse document ({detail}).")
@@ -361,6 +375,14 @@ mod tests {
             DocumentKind::detect("Monthly Report", "https://cdn.zdn.vn/files/report.pdf?dl=1"),
             Some(DocumentKind::Pdf)
         );
+        assert_eq!(
+            DocumentKind::detect("Report.2026.01", "https://cdn.zdn.vn/files/report.pdf?dl=1"),
+            Some(DocumentKind::Pdf)
+        );
+        assert_eq!(
+            DocumentKind::detect("[Invoice] report.v2.final.pdf", "https://cdn.zdn.vn/x.bin"),
+            Some(DocumentKind::Pdf)
+        );
         assert_eq!(DocumentKind::Pdf.badge_label(), "PDF");
         assert_eq!(DocumentKind::Docx.badge_label(), "DOCX");
         assert_eq!(DocumentKind::Spreadsheet.badge_label(), "SHEET");
@@ -381,6 +403,7 @@ mod tests {
             DocumentPreviewError::Timeout,
             DocumentPreviewError::EncryptedOrUnsupported("locked".into()),
             DocumentPreviewError::Network("http 500".into()),
+            DocumentPreviewError::Expired,
             DocumentPreviewError::Parse("bad".into()),
         ];
         for err in &cases {

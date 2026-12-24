@@ -11,6 +11,7 @@ pub mod ocr;
 pub(crate) mod sticker_download;
 pub mod storage_gc;
 pub mod upload;
+pub mod vbg_download;
 pub mod voice;
 pub mod voice_playback;
 
@@ -310,6 +311,25 @@ impl<'a> MediaService<'a> {
     ) -> Result<ExportedScreenshot, String> {
         ocr::export_screenshot_annotated(src_rgba, src_w, src_h, crop, annotations)
     }
+
+    pub fn selfie_seg_model_path(&self) -> PathBuf {
+        vbg_download::selfie_seg_model_path(&self.ctx.data_dir)
+    }
+
+    pub fn is_selfie_seg_model_installed(&self) -> bool {
+        vbg_download::is_selfie_seg_model_installed(&self.ctx.data_dir)
+    }
+
+    pub async fn ensure_selfie_seg_model<F>(&self, on_progress: F) -> Result<PathBuf, String>
+    where
+        F: FnMut(u8) + Send,
+    {
+        vbg_download::ensure_selfie_seg_model(self.ctx, on_progress).await
+    }
+
+    pub fn validate_and_import_vbg_image(&self, src_path: &Path) -> Result<PathBuf, String> {
+        vbg_download::validate_and_import_vbg_image(self.ctx, src_path)
+    }
 }
 
 pub const fn upload_kind_size_limit(kind: UploadKind) -> u64 {
@@ -557,7 +577,10 @@ pub fn sanitize_download_name(name: &str, url_path: &str) -> String {
         .rsplit_once('.')
         .and_then(|(_, e)| {
             let e = e.split(['?', '#']).next().unwrap_or("");
-            let ok = !e.is_empty() && e.len() <= 8 && e.chars().all(|c| c.is_ascii_alphanumeric());
+            let ok = !e.is_empty()
+                && e.len() <= 8
+                && e.chars().all(|c| c.is_ascii_alphanumeric())
+                && !e.chars().all(|c| c.is_ascii_digit());
             ok.then(|| e.to_ascii_lowercase())
         })
         .unwrap_or_default();
@@ -568,6 +591,7 @@ pub fn sanitize_download_name(name: &str, url_path: &str) -> String {
                 && !e.is_empty()
                 && e.len() <= 8
                 && e.chars().all(|c| c.is_ascii_alphanumeric())
+                && !e.chars().all(|c| c.is_ascii_digit())
         });
         if !has_ext {
             if !base.is_empty() {
@@ -581,19 +605,33 @@ pub fn sanitize_download_name(name: &str, url_path: &str) -> String {
     if base.is_empty() {
         return String::new();
     }
-    const MAX: usize = 120;
-    let cut = if base.chars().count() <= MAX {
+    const MAX_CHARS: usize = 120;
+    const MAX_BYTES: usize = 200;
+    let truncate_utf8 = |s: &str, max_chars: usize, max_bytes: usize| -> String {
+        let mut end = 0usize;
+        for (chars, (idx, ch)) in s.char_indices().enumerate() {
+            let next_end = idx + ch.len_utf8();
+            if chars >= max_chars || next_end > max_bytes {
+                break;
+            }
+            end = next_end;
+        }
+        s[..end].to_string()
+    };
+    let cut = if base.chars().count() <= MAX_CHARS && base.len() <= MAX_BYTES {
         base
     } else if let Some((stem, ext)) = base.rsplit_once('.')
         && !stem.is_empty()
         && !ext.is_empty()
         && ext.len() <= 8
         && ext.chars().all(|c| c.is_ascii_alphanumeric())
+        && !ext.chars().all(|c| c.is_ascii_digit())
     {
-        // Truncate only the stem so the verified final extension is never sliced off
-        // (prevents `<padding>.exe.pdf` -> `<padding>.exe` extension smuggling).
-        let keep_stem = MAX.saturating_sub(ext.len() + 1).max(1);
-        let stem_cut: String = stem.chars().take(keep_stem).collect();
+        // Truncate only the stem (respecting both char and UTF-8 byte limits on char boundaries)
+        // so the verified final extension is never sliced off and filenames stay <= NAME_MAX.
+        let keep_chars = MAX_CHARS.saturating_sub(ext.len() + 1).max(1);
+        let keep_bytes = MAX_BYTES.saturating_sub(ext.len() + 1).max(1);
+        let stem_cut = truncate_utf8(stem, keep_chars, keep_bytes);
         let stem_clean = stem_cut.trim_end_matches(['.', ' ']);
         let stem_final = if stem_clean.is_empty() {
             "file"
@@ -602,7 +640,7 @@ pub fn sanitize_download_name(name: &str, url_path: &str) -> String {
         };
         format!("{stem_final}.{ext}")
     } else {
-        base.chars().take(MAX).collect()
+        truncate_utf8(&base, MAX_CHARS, MAX_BYTES)
     };
     let cleaned = cut.trim_matches(['.', ' ']).to_string();
     if cleaned.is_empty() {

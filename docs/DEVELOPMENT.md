@@ -112,7 +112,7 @@ All runtime environment variable reads are centralized in `ZaloCoreConfig` and `
 | `ZALY_UPDATE_MANIFEST_URL` | Override auto-updater manifest URL (`https://` or `http://localhost` / `127.0.0.1`) |
 | `ZALY_UPDATER_PUBKEY` | Compile-time Base64 Ed25519 public key embedded via `option_env!` |
 | `ZALY_WS_DEBUG` | Enable verbose WebSocket frame debug logging (`1`) |
-| `ZALY_CALL_NOISE_SUPPRESSION` | Toggle PipeWire AEC noise suppression |
+| `ZALY_CALL_NOISE_SUPPRESSION` | Override microphone noise suppression (`AudioDenoiser` + PipeWire AEC); defaults to `ShellSettings.call_noise_suppression` when unset |
 | `ZALY_FALLBACK_RELAYS` | Comma-separated fallback VoIP relay `host:port` list |
 | `ZALY_CAMERA` | Preferred camera device path/identifier override |
 

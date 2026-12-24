@@ -1,8 +1,12 @@
-//! Sound Settings tab: master sound toggles and side-by-side dual columns for Call Ringtones
-//! and Notification Sounds with independent vertical scrolling and live preview.
+//! Audio & Calls Settings tab:
+//! - Section (a) Devices & Testing (delegated to `sound_devices.rs` and `sound_video.rs`)
+//! - Section (b) Ringtones & Notifications with master toggles, side-by-side lists,
+//!   and auto-scroll to active ringtone/notification sound on tab open.
 
 use gpui::prelude::*;
-use gpui::{AnyElement, Context, ElementId, FontWeight, ScrollHandle, SharedString, div, px};
+use gpui::{
+    AnyElement, Context, ElementId, FontWeight, ScrollHandle, SharedString, div, point, px,
+};
 use gpui_component::scroll::{Scrollbar, ScrollbarMode};
 use zalo_domain::i18n::{Lang, t};
 use zalo_domain::model::settings::{ShellSettings, ShellSettingsPatch};
@@ -15,9 +19,10 @@ use crate::design::theme::Palette;
 
 use super::super::apply_shell_patch;
 use super::super::modal::SettingsModalView;
-use super::{ToggleRowProps, toggle_row};
+use super::{ToggleRowProps, section_title, toggle_row};
 
 const PLACEHOLDER_FILE: &str = "noti-default.wav";
+const SOUND_ROW_STRIDE_PX: f32 = 49.0;
 
 struct SoundColumnProps<'a> {
     col_id: &'static str,
@@ -27,6 +32,7 @@ struct SoundColumnProps<'a> {
     items: Vec<SoundItem>,
     current_file: &'a str,
     scroll: &'a ScrollHandle,
+    auto_scroll: bool,
     lang: Lang,
     pal: Palette,
 }
@@ -45,10 +51,20 @@ impl SettingsModalView {
             items,
             current_file,
             scroll,
+            auto_scroll,
             lang,
             pal,
         } = props;
         let count = items.len();
+        let selected_idx = items
+            .iter()
+            .position(|item| item.file == current_file)
+            .unwrap_or(0);
+        if auto_scroll {
+            let offset_y = (selected_idx as f32 * SOUND_ROW_STRIDE_PX - 140.0).max(0.0);
+            scroll.set_offset(point(px(0.0), px(-offset_y)));
+        }
+
         let mut list_col = div().w_full().flex().flex_col().gap(px(6.0));
         for (idx, item) in items.into_iter().enumerate() {
             let is_selected = current_file == item.file;
@@ -272,32 +288,46 @@ impl SettingsModalView {
     }
 
     pub(in crate::features::settings) fn render_sound_tab(
-        &self,
+        &mut self,
         lang: Lang,
         cfg: &ShellSettings,
         pal: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let reg = AppRegistry::get(cx);
-        let mut ringtones = reg.list_sounds("ringtone-", lang);
-        ringtones.insert(
-            0,
-            SoundItem {
-                file: String::new(),
-                name: t(lang, "Mặc định (Marimba)", "Default (Marimba)").into(),
-            },
-        );
-        let mut notis: Vec<SoundItem> = reg
-            .list_sounds("noti-", lang)
-            .into_iter()
-            .filter(|i| i.file != PLACEHOLDER_FILE)
-            .collect();
-        if notis.is_empty() {
-            notis.push(SoundItem {
-                file: PLACEHOLDER_FILE.to_string(),
-                name: t(lang, "Mặc định (Ding)", "Default (Ding)").into(),
+        let do_scroll = self.sound_scroll_pending;
+        if do_scroll {
+            self.sound_scroll_pending = false;
+            AppRegistry::cloned(cx).settings.update(cx, |s, _| {
+                s.sound_scroll_pending = false;
             });
         }
+
+        let devices_card = self.render_sound_devices_section(lang, cfg, pal, cx);
+        let video_card = self.render_sound_video_section(lang, cfg, pal, cx);
+
+        let (ringtones, notis) = {
+            let reg = AppRegistry::get(cx);
+            let mut ringtones = reg.list_sounds("ringtone-", lang);
+            ringtones.insert(
+                0,
+                SoundItem {
+                    file: String::new(),
+                    name: t(lang, "Mặc định (Marimba)", "Default (Marimba)").into(),
+                },
+            );
+            let mut notis: Vec<SoundItem> = reg
+                .list_sounds("noti-", lang)
+                .into_iter()
+                .filter(|i| i.file != PLACEHOLDER_FILE)
+                .collect();
+            if notis.is_empty() {
+                notis.push(SoundItem {
+                    file: PLACEHOLDER_FILE.to_string(),
+                    name: t(lang, "Mặc định (Ding)", "Default (Ding)").into(),
+                });
+            }
+            (ringtones, notis)
+        };
 
         let ring_col = self.render_sound_column(
             SoundColumnProps {
@@ -308,6 +338,7 @@ impl SettingsModalView {
                 items: ringtones,
                 current_file: &cfg.ringtone,
                 scroll: &self.sound_ring_scroll,
+                auto_scroll: do_scroll,
                 lang,
                 pal,
             },
@@ -322,6 +353,7 @@ impl SettingsModalView {
                 items: notis,
                 current_file: &cfg.noti_sound,
                 scroll: &self.sound_noti_scroll,
+                auto_scroll: do_scroll,
                 lang,
                 pal,
             },
@@ -332,6 +364,16 @@ impl SettingsModalView {
             .flex()
             .flex_col()
             .gap(px(10.0))
+            .child(section_title(
+                t(lang, "Thiết bị & Kiểm tra", "Devices & Testing"),
+                pal,
+            ))
+            .child(devices_card)
+            .child(video_card)
+            .child(div().mt(px(6.0)).child(section_title(
+                t(lang, "Nhạc chuông & Thông báo", "Ringtones & Notifications"),
+                pal,
+            )))
             .child(toggle_row(
                 ToggleRowProps {
                     id: "set-sound-master",

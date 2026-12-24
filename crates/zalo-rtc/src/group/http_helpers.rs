@@ -1,8 +1,10 @@
 //! Group call HTTP signalling helpers and payload normalization.
 
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
+use zalo_domain::model::call::VideoEffectsConfig;
 use zalo_protocol::context::{PC_API_TYPE, PC_API_VERSION, PC_USER_AGENT, create_pc_context};
 use zalo_protocol::voip::signalling::Signalling;
 
@@ -258,7 +260,11 @@ fn parse_relay(s: &str) -> Option<std::net::SocketAddr> {
     crate::config::is_valid_relay_addr(&addr).then_some(addr)
 }
 
-pub(crate) fn media_config(ring: &GroupRing, host: &dyn RtcHost) -> Option<GroupMediaConfig> {
+pub(crate) fn media_config(
+    ring: &GroupRing,
+    host: &dyn RtcHost,
+    video_effects: Arc<Mutex<VideoEffectsConfig>>,
+) -> Option<GroupMediaConfig> {
     if !ring.media.has_viable_session() || ring.media.my_ssrc == 0 {
         return None;
     }
@@ -292,6 +298,8 @@ pub(crate) fn media_config(ring: &GroupRing, host: &dyn RtcHost) -> Option<Group
             .collect(),
         data_dir: Some(host.data_dir().to_path_buf()),
         core_config: host.core_config(),
+        noise_suppression: host.noise_suppression_enabled(),
+        video_effects,
     })
 }
 

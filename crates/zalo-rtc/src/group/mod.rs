@@ -20,7 +20,8 @@ mod tests;
 
 pub use controls::{
     decline, force_stop, handle_ws_event, hangup, invite_members, restart_camera_if_on,
-    set_audio_device, set_camera, set_muted, set_screen_share, set_speaker_off,
+    set_audio_device, set_camera, set_muted, set_noise_suppression, set_screen_share,
+    set_speaker_off, set_video_effects,
 };
 pub use manager::GroupManager;
 pub use media_info::{GroupMediaInfo, GroupMember, PingInfo, id_value, parse_ping_response};

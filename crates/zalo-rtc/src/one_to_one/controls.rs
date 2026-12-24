@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use rand::RngExt as _;
 use serde_json::Value;
 use tokio::sync::mpsc;
-use zalo_domain::model::call::{CallSnapshot, CallState, IncomingCallInfo};
+use zalo_domain::model::call::{CallSnapshot, CallState, IncomingCallInfo, VideoEffectsConfig};
 use zalo_media::screen::ScreenCapturer;
 use zalo_protocol::context::{PC_USER_AGENT, create_pc_context};
 use zalo_protocol::voip::events::parse_voip_events;
@@ -714,6 +714,14 @@ pub fn set_audio_device(
 ) -> bool {
     devices::save_audio_device_pref(host.data_dir(), input.as_deref(), output.as_deref());
     mgr.set_audio_device(input, output)
+}
+
+pub fn set_noise_suppression(mgr: &CallManager, enabled: bool) -> bool {
+    mgr.set_noise_suppression(enabled)
+}
+
+pub fn set_video_effects(mgr: &CallManager, effects: VideoEffectsConfig) -> bool {
+    mgr.set_video_effects(effects)
 }
 
 pub fn incoming(mgr: &CallManager) -> Option<IncomingCallInfo> {

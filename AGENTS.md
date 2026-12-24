@@ -18,11 +18,11 @@ Zaly uses a **Pure Virtual Cargo Workspace** (Rust Edition 2024, `resolver = "3"
 | Layer | Crate / Path | Responsibility | Allowed Internal Dependencies |
 | :---: | :--- | :--- | :--- |
 | **0** | `crates/zalo-domain` | Typed domain models, NewType IDs, errors, `i18n::Lang`, two-tier config, port traits (zero I/O) | *(none)* |
-| **0** | `crates/zaly-assets` | Single embedded registry for branding, sounds, emoji maps/sprites, SVG icons, UI fonts (`Inter`), RTC payloads | *(none)* |
+| **0** | `crates/zaly-assets` | Single embedded registry for branding, sounds, virtual backgrounds, emoji maps/sprites, SVG icons, UI fonts (`Inter`), RTC payloads | *(none)* |
 | **1** | `crates/zalo-protocol` | Zalo wire protocol: HTTP signing, crypto, QR/WebQR, WebSocket, Sync-v2 proto, ZRTC/SRTP/RTP | `zalo-domain` |
 | **1** | `crates/zalo-content` | Pure zero-I/O parsers: Rich/ZInstant HTML+CSS, RTF/ZStyle, shortcodes, reactions, text/links/quotes, bounded document/OOXML/PDF-text parsers | `zalo-domain` |
 | **2** | `crates/zalo-storage` | SQLCipher WAL repositories, WAL read/search pools, migrations, FTS5, Envelope Encryption keyring vault | `zalo-domain`, `zalo-content` |
-| **2** | `crates/zalo-media` | Unified embedded codecs (`image` + `jxl-oxide`, `opus`/`cpal`, `symphonia` MP4/MKV/WebM/OGG/WAV audio+demux, `rust_h264` + `rust_h265` + `rusty_vp9` + `vp8-decoder` + `fabric_av1` inline video playback, `openh264` live call decode), camera/screen capture, pure-Rust PDF (`hayro`) & SVG (`resvg`) rasterizers, screenshot annotation exporter, and pure-Rust PP-OCRv5 ONNX OCR (`pure-onnx-ocr`) | `zalo-domain` |
+| **2** | `crates/zalo-media` | Unified embedded codecs (`image` + `jxl-oxide`, `opus`/`cpal`, `symphonia` MP4/MKV/WebM/OGG/WAV audio+demux, `rust_h264` + `rust_h265` + `rusty_vp9` + `vp8-decoder` + `fabric_av1` inline video playback, `openh264` live call decode), pure-Rust DSP noise suppression (`AudioDenoiser`), anti-aliased/stateful resamplers, `AdaptiveOpusJitterBuffer`, camera/screen capture, video color filters & on-device `tract-onnx` selfie segmentation, pure-Rust PDF (`hayro`) & SVG (`resvg`) rasterizers, screenshot annotation exporter, and pure-Rust PP-OCRv5 ONNX OCR (`pure-onnx-ocr`) | `zalo-domain` |
 | **3** | `crates/zalo-rtc` | 1-1 ZRTC & Zavi SFU group call engines, device selection, instance-owned video frame hub | `zalo-domain`, `zalo-protocol`, `zalo-media`, `zaly-assets` |
 | **3** | `crates/zalo-engine` | Headless typed use-case services, Sync-v2 orchestrator, realtime event bus, private wire mappers | `zalo-domain`, `zalo-protocol`, `zalo-content`, `zalo-storage`, `zalo-media`, `zalo-rtc`, `zaly-assets` |
 | **3** | `crates/zaly-platform` | Cross-platform OS shell (tray, notifications, dock badge, sound, autostart, emoji font, updater) | `zalo-domain`, `zaly-assets` |
@@ -34,7 +34,7 @@ Zaly uses a **Pure Virtual Cargo Workspace** (Rust Edition 2024, `resolver = "3"
 **Hard boundary rules:**
 - Dependencies strictly flow **downward** (higher layer -> lower layer). Never introduce upward imports (`zaly-state -> zaly-ui`) or cycles (`i18n <-> zaly-platform`).
 - `zaly-ui` communicates only with `zaly-state`, `zalo-domain`, `zalo-content`, and `zaly-assets` — never directly with `zalo-storage`, `zalo-protocol`, or OS syscalls.
-- Embed every static asset exactly once in `crates/zaly-assets` from `assets/{branding,emoji,fonts,rtc,sounds}`; never duplicate `include_bytes!` across crates.
+- Embed every static asset exactly once in `crates/zaly-assets` from `assets/{backgrounds,branding,emoji,fonts,rtc,sounds}`; never duplicate `include_bytes!` across crates.
 
 ---
 

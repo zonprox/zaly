@@ -132,6 +132,15 @@ impl Global for ActiveMenuTargetGlobal {}
 
 /// Open `ActiveMenu::Message` while binding `ActiveMenuTargetGlobal::msg_target` to the message ID.
 pub(crate) fn open_message_menu(idx: usize, x: f64, y: f64, cx: &mut App) {
+    open_message_menu_with_tile(idx, x, y, false, cx);
+}
+
+/// Open `ActiveMenu::Message` scoped to a single album tile (`single_tile: true`).
+pub(crate) fn open_message_menu_single_tile(idx: usize, x: f64, y: f64, cx: &mut App) {
+    open_message_menu_with_tile(idx, x, y, true, cx);
+}
+
+fn open_message_menu_with_tile(idx: usize, x: f64, y: f64, single_tile: bool, cx: &mut App) {
     let Some(target) = MessageTargetKey::from_app(idx, cx) else {
         return;
     };
@@ -143,6 +152,7 @@ pub(crate) fn open_message_menu(idx: usize, x: f64, y: f64, cx: &mut App) {
             x,
             y,
             more: false,
+            single_tile,
         });
         cx.notify();
     });
@@ -301,6 +311,15 @@ pub struct MediaMenu {
 
 /// Compact context menu items omitting `reply`, `forward`, and `react` (already on hover bar).
 pub fn menu_items(ctx: &MenuCtx) -> Vec<&'static str> {
+    menu_items_for_tile(ctx, false, 1)
+}
+
+/// Context menu items supporting single-tile album menus (`forward` + single-tile `save` + `save_all`).
+pub fn menu_items_for_tile(
+    ctx: &MenuCtx,
+    single_tile: bool,
+    album_len: usize,
+) -> Vec<&'static str> {
     if ctx.system {
         let mut out = vec!["copy", "detail"];
         if ctx.has_ids && !ctx.pending {
@@ -308,7 +327,11 @@ pub fn menu_items(ctx: &MenuCtx) -> Vec<&'static str> {
         }
         return out;
     }
-    let mut out = vec!["copy", "select"];
+    let mut out = vec!["copy"];
+    if single_tile && !ctx.oa {
+        out.push("forward");
+    }
+    out.push("select");
     if ctx.poll.is_some() {
         out.push("copypoll");
     }
@@ -319,6 +342,9 @@ pub fn menu_items(ctx: &MenuCtx) -> Vec<&'static str> {
         }
         if ctx.media.as_ref().is_some_and(|m| m.savable) {
             out.push("save");
+            if single_tile && album_len > 1 {
+                out.push("save_all");
+            }
         }
     }
     if !ctx.oa && ctx.has_ids {
@@ -497,7 +523,7 @@ fn sanitize_save_as_filename(raw: &str, fallback: &str) -> String {
 fn media_file_name(a: &domain::Attachment, label: &str, url: &str) -> String {
     let t = a.title.trim();
     if !t.is_empty()
-        && !t.starts_with('[')
+        && !crate::design::format::is_placeholder_text(t)
         && t.rsplit_once('.').is_some_and(|(b, e)| {
             !b.is_empty() && e.len() <= 8 && e.chars().all(|c| c.is_ascii_alphanumeric())
         })
@@ -763,5 +789,28 @@ mod tests {
             media_file_name(&win_dev, "file", "https://cdn.zadn.vn/con.txt"),
             "_CON.txt"
         );
+    }
+
+    #[test]
+    fn single_tile_menu_exposes_forward_and_save_all_for_albums() {
+        let ctx = MenuCtx {
+            has_ids: true,
+            media: Some(MediaMenu {
+                url: "https://cdn.zdn.vn/p1.jpg".into(),
+                label: "photo",
+                name: "p1.jpg".into(),
+                savable: true,
+            }),
+            ..Default::default()
+        };
+        let normal = menu_items_for_tile(&ctx, false, 4);
+        assert!(!normal.contains(&"forward"));
+        assert!(normal.contains(&"save"));
+        assert!(!normal.contains(&"save_all"));
+
+        let single = menu_items_for_tile(&ctx, true, 4);
+        assert!(single.contains(&"forward"));
+        assert!(single.contains(&"save"));
+        assert!(single.contains(&"save_all"));
     }
 }

@@ -84,7 +84,7 @@ futures-lite = "2"
 futures-util = "0.3"
 getrandom = "0.4"
 gpui = "=0.3.0"
-gpui-component = "1.0.0"
+gpui-component = "1.1.0"
 gpui_platform = "=0.3.0"
 hayro = "0.10"
 hayro-interpret = "0.10"
@@ -97,7 +97,7 @@ keyring = "4.2"
 ksni = { version = "0.3", default-features = false, features = ["tokio"] }
 libc = "0.2"
 md-5 = "0.11"
-mimalloc = { version = "0.1", default-features = false }
+mimalloc = { version = "3.7", default-features = false }
 notify-rust = "4.19"
 objc2 = "0.6"
 objc2-app-kit = "0.3"
@@ -116,7 +116,7 @@ ring = "0.17"
 roxmltree = "0.21"
 rusqlite = "0.44"
 rust_h264 = "0.6"
-rust_h265 = "0.4"
+rust_h265 = "0.5"
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "logging", "std", "tls12"] }
 rusty_vp9 = "0.4"
 semver = "1"
@@ -131,6 +131,7 @@ tokio = "1"
 tokio-tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tract-onnx = "0.23"
 url = "2"
 usvg = "0.51"
 uuid = { version = "1", features = ["v4"] }

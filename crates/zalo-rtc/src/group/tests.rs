@@ -566,3 +566,81 @@ fn group_rejoin_voice_uses_call_type_zero() {
     assert!(!ring.video);
     assert_eq!(ring.call_type, 0);
 }
+
+#[tokio::test]
+async fn group_set_noise_suppression_and_video_effects_update_state_cleanly() {
+    use zalo_domain::model::call::{VideoEffectsConfig, VideoFilter, VirtualBgMode};
+
+    let dir = std::env::temp_dir().join(format!("zalo-rtc-grp-fx-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let host: Arc<dyn crate::host::RtcHost> = Arc::new(TestHost { dir: dir.clone() });
+    let mgr = Arc::new(GroupManager::default());
+
+    assert!(!crate::group::set_noise_suppression(&mgr, false));
+    let fx = VideoEffectsConfig {
+        mirror: false,
+        filter: VideoFilter::Crisp,
+        virtual_bg: VirtualBgMode::None,
+        custom_bg_path: None,
+    };
+    crate::group::set_video_effects(&host, &mgr, fx.clone())
+        .await
+        .expect("set_video_effects when idle");
+    assert_eq!(*mgr.video_effects.lock().unwrap(), fx);
+    assert_eq!(
+        host.selfie_seg_model_path(),
+        dir.join("models").join("selfie_seg_v1").join("model.onnx")
+    );
+    assert!(host.noise_suppression_enabled());
+
+    // Toggling video effects or restarting camera while screen sharing must NOT stop screen share.
+    let screen_stop = Arc::new(AtomicBool::new(false));
+    {
+        let mut st = mgr.lock().unwrap();
+        st.phase = "calling".into();
+        st.ring = GroupRing::from_event(&json!({
+            "id": "888777666",
+            "groupId": "424242424",
+            "hostCall": "1001",
+            "receiverId": "1001",
+            "callType": 1,
+        }));
+        st.cam_on = true;
+        st.sharing_screen = true;
+        st.screen_stop = Some(screen_stop.clone());
+        st.cam_capture_started = false;
+    }
+
+    let fx_none = VideoEffectsConfig {
+        mirror: false,
+        filter: VideoFilter::Natural,
+        virtual_bg: VirtualBgMode::None,
+        custom_bg_path: None,
+    };
+    crate::group::set_video_effects(&host, &mgr, fx_none.clone())
+        .await
+        .expect("set_video_effects during screen share");
+    crate::group::restart_camera_if_on(&host, &mgr)
+        .await
+        .expect("restart_camera_if_on during screen share");
+
+    {
+        let st = mgr.lock().unwrap();
+        assert!(st.sharing_screen, "screen sharing must remain active");
+        assert!(
+            !screen_stop.load(Ordering::Relaxed),
+            "screen_stop must not be signaled"
+        );
+        assert!(
+            st.screen_stop.is_some(),
+            "screen_stop handle must remain intact"
+        );
+        assert!(
+            !st.cam_capture_started,
+            "camera capture must not start while sharing screen"
+        );
+    }
+    assert_eq!(*mgr.video_effects.lock().unwrap(), fx_none);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

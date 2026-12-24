@@ -475,3 +475,31 @@ fn remember_user_and_lookup_meta_ignore_numeric_uid_placeholders() {
     assert_eq!(name, "Minh");
     assert_eq!(avatar, "https://ava.zdn.vn/a.jpg");
 }
+
+#[test]
+fn is_conversation_group_and_remove_group_id_handle_both_sources() {
+    let dir = TempDir::new("is-conv-group");
+    let db = Db::open(&dir.0).expect("open db");
+
+    assert!(!db.is_conversation_group(""));
+    assert!(!db.is_conversation_group("0"));
+    assert!(!db.is_conversation_group("g_missing"));
+
+    // Group registered only in group_ids.
+    db.merge_group_ids(&["g100".into(), "g200".into()]);
+    assert!(db.is_conversation_group("g100"));
+    assert!(db.is_conversation_group("g200"));
+
+    // Group registered only in conversations table (`conv_type = 'group'`).
+    db.remember_conversation("g300", "Team", "", "group");
+    assert!(db.is_conversation_group("g300"));
+
+    // Direct user conversation is not a group.
+    db.remember_conversation("u400", "Peer", "", "user");
+    assert!(!db.is_conversation_group("u400"));
+
+    // Removing from group_ids drops g100 while preserving g200.
+    db.remove_group_id("g100");
+    assert!(!db.is_conversation_group("g100"));
+    assert!(db.is_conversation_group("g200"));
+}

@@ -92,6 +92,42 @@ impl Db {
         let _ = tx.commit();
     }
 
+    /// Remove a single group ID from the `group_ids` registry inside a writer transaction.
+    pub fn remove_group_id(&self, id: &str) {
+        let tid = id.trim();
+        if tid.is_empty() {
+            return;
+        }
+        let Ok(mut conn) = self.lock() else {
+            return;
+        };
+        let Ok(tx) = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        else {
+            return;
+        };
+        let mut ids: Vec<String> = tx
+            .query_row(
+                "SELECT value FROM settings WHERE key = 'group_ids'",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .ok()
+            .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
+            .unwrap_or_default();
+        let before = ids.len();
+        ids.retain(|x| x.trim() != tid);
+        if ids.len() != before
+            && let Ok(s) = serde_json::to_string(&ids)
+        {
+            let _ = tx.execute(
+                "INSERT INTO settings (key, value) VALUES ('group_ids', ?1)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                rusqlite::params![s],
+            );
+        }
+        let _ = tx.commit();
+    }
+
     /// Clean up 32-char uppercase+digit `globalId` values that slipped into `group_ids` or
     /// `conversations` in an older sync version, atomically within a single writer transaction.
     pub fn prune_stale_global_id_groups(&self) {

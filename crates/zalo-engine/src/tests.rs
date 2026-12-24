@@ -297,12 +297,14 @@ fn clear_all_caches_clears_every_instance_cache() {
     engine
         .social()
         .note_friend_presence("u_presence_1", Some("online".into()));
-    *ctx.msg_caches.aux_thread_cache.lock().unwrap() = (
-        "u_prev".into(),
-        vec!["p1".into()],
-        vec!["h1".into()],
-        vec!["a1".into()],
-    );
+    {
+        let mut aux = ctx.msg_caches.aux_thread_cache.lock().unwrap();
+        aux.me_uid = "u_prev".into();
+        aux.pin_ids = vec!["p1".into()];
+        aux.hidden_ids = vec!["h1".into()];
+        aux.archived_ids = vec!["a1".into()];
+        aux.pin_tab_by_id.insert("p1".into(), 2);
+    }
 
     engine.clear_all_caches();
 
@@ -312,7 +314,22 @@ fn clear_all_caches_clears_every_instance_cache() {
     assert!(ctx.presence_caches.user_mini.lock().unwrap().is_empty());
     assert!(ctx.image_fetch_cache.entries.lock().unwrap().is_empty());
     assert!(ctx.presence_caches.last_online.lock().unwrap().is_empty());
-    assert!(ctx.msg_caches.aux_thread_cache.lock().unwrap().0.is_empty());
+    assert!(
+        ctx.msg_caches
+            .aux_thread_cache
+            .lock()
+            .unwrap()
+            .me_uid
+            .is_empty()
+    );
+    assert!(
+        ctx.msg_caches
+            .aux_thread_cache
+            .lock()
+            .unwrap()
+            .pin_tab_by_id
+            .is_empty()
+    );
     assert_eq!(ctx.sticker_caches.sprite_cache.lock().unwrap().len(), 0);
     assert_eq!(ctx.sticker_caches.emoji_cells.lock().unwrap().len(), 0);
     assert!(

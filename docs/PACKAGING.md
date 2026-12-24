@@ -26,6 +26,7 @@
 Linux packages are built into `dist/` by the Pure-Rust `cargo xtask package-linux` command using packaging metadata in `apps/zaly-desktop/Cargo.toml` and `packaging/linux/{zaly.desktop,vn.muoi.zaly.metainfo.xml}`.
 
 #### Fedora / RHEL (`.rpm`)
+CI builds `.rpm` packages inside a pinned `fedora:44` container (`rustup 1.29.4`). Locally on Fedora / RHEL:
 ```bash
 sudo dnf install -y gcc gcc-c++ cmake pkgconf-pkg-config rpm-build \
   openssl-devel dbus-devel vulkan-loader-devel wayland-devel libxkbcommon-devel \
@@ -50,7 +51,7 @@ cargo xtask package-linux appimage tarball
 Pass `--no-build` to reuse an existing `target/release/zaly` binary (`cargo xtask package-linux --no-build deb appimage tarball`).
 
 ### Windows (`x86_64-pc-windows-msvc`, Windows 10 1903+ / Build `18362`)
-1. Install **Visual Studio Build Tools** (Desktop development with C++), **CMake** (for `opus-sys`), **Strawberry Perl** + **NASM** (for `bundled-sqlcipher-vendored-openssl`), and **Inno Setup 6** (for `Zaly-Setup-x64.exe`).
+1. Install **Visual Studio Build Tools** (Desktop development with C++), **CMake** (`4.5.2` in CI, for `opus-sys`), **Strawberry Perl** (`5.42.3.2` in CI) + **NASM** (`3.2.0` in CI, for `bundled-sqlcipher-vendored-openssl`), and **Inno Setup 6** (`6.7.1` in CI, for `Zaly-Setup-x64.exe`).
 2. Optionally install `ffmpeg` (`winget install Gyan.FFmpeg`) at runtime if using camera/screen capture in video calls.
 3. Build (`apps/zaly-desktop/build.rs` embeds `packaging/windows/zaly.rc` and `assets/branding/zaly.ico` into `zaly.exe` via `embed-resource`, paired with `gpui`'s built-in `asInvoker`, `PerMonitorV2`, `SegmentHeap`, and Windows 10/11 `supportedOS` application manifest with zero duplicate `RT_MANIFEST`):
    ```powershell

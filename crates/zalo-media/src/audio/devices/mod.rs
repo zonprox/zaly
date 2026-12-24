@@ -21,7 +21,7 @@ use zalo_domain::ports::media::AudioDevicePort;
 
 use super::AudioError;
 use super::SAMPLE_RATE;
-use super::codec::{StreamingDownsampler, resample_linear};
+use super::codec::{StreamingDownsampler, StreamingUpsampler};
 
 #[cfg(target_os = "linux")]
 pub(crate) use linux::{EchoCancel, PlatformCapture, PlatformPlayback};
@@ -446,7 +446,7 @@ impl CpalCapture {
 pub(crate) struct CpalPlayback {
     _stream: cpal::Stream,
     ring: Arc<Mutex<VecDeque<f32>>>,
-    dst_rate: u32,
+    upsampler: Mutex<StreamingUpsampler>,
     max_ring_samples: usize,
     alive: Arc<AtomicBool>,
 }
@@ -504,7 +504,7 @@ impl CpalPlayback {
         Some(Self {
             _stream: stream,
             ring,
-            dst_rate,
+            upsampler: Mutex::new(StreamingUpsampler::new(SAMPLE_RATE, dst_rate)),
             max_ring_samples,
             alive,
         })
@@ -536,8 +536,11 @@ impl CpalPlayback {
         if pcm.is_empty() {
             return true;
         }
-        let mono_f32: Vec<f32> = pcm.iter().map(|&s| s as f32 / 32768.0).collect();
-        let out = resample_linear(&mono_f32, SAMPLE_RATE, self.dst_rate);
+        let Ok(mut up) = self.upsampler.lock() else {
+            return false;
+        };
+        let out = up.push_pcm_i16(pcm);
+        drop(up);
         if let Ok(mut q) = self.ring.lock() {
             while q.len().saturating_add(out.len()) > self.max_ring_samples {
                 if q.pop_front().is_none() {
@@ -548,6 +551,17 @@ impl CpalPlayback {
             true
         } else {
             false
+        }
+    }
+
+    pub(crate) fn wait_drain(&self, max_wait: Duration) {
+        let deadline = std::time::Instant::now() + max_wait;
+        while self.is_alive() && std::time::Instant::now() < deadline {
+            let empty = self.ring.lock().map(|q| q.is_empty()).unwrap_or(true);
+            if empty {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
         }
     }
 }

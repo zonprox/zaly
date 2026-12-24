@@ -5,7 +5,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::model::auth::QrState;
-use crate::model::call::{CallSnapshot, GroupCallSnapshot};
+use crate::model::call::{AudioTestPhase, CallSnapshot, GroupCallSnapshot};
 use crate::model::conversation::SyncProgress;
 use crate::model::productivity::PollInfo;
 
@@ -153,6 +153,21 @@ pub enum DomainEvent {
     GroupCallEnded {
         call_id: String,
         conv_id: String,
+    },
+
+    // --- Pre-Call Audio & Camera Device Testing ---
+    AudioTestLevel {
+        session_id: u64,
+        rms: f32,
+    },
+    AudioTestState {
+        session_id: u64,
+        phase: AudioTestPhase,
+    },
+    CameraPreviewFrame {
+        seq: u64,
+        width: u32,
+        height: u32,
     },
 
     // --- Desktop Shell / Tray / Notification Actions ---

@@ -258,6 +258,25 @@ impl Db {
         }
     }
 
+    /// Return `true` when `id` is known to be a group via `group_ids` or `conversations.conv_type = 'group'`.
+    pub fn is_conversation_group(&self, id: &str) -> bool {
+        let tid = id.trim();
+        if tid.is_empty() || tid == "0" {
+            return false;
+        }
+        if self.group_ids().contains(tid) {
+            return true;
+        }
+        self.with_read(|conn| {
+            conn.prepare_cached("SELECT conv_type FROM conversations WHERE id = ?1")
+                .and_then(|mut st| st.query_row(rusqlite::params![tid], |r| r.get::<_, String>(0)))
+                .ok()
+        })
+        .ok()
+        .flatten()
+        .is_some_and(|t| t == "group")
+    }
+
     /// Prune empty `conversations` rows left over from legacy sync.
     pub fn prune_empty_synced_conversations(&self) -> usize {
         let Ok(conn) = self.lock() else {

@@ -1,11 +1,13 @@
 //! `RtcHost` adapter implementations (both direct and session-guarded) for `EngineContext`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use zalo_domain::config::ZaloCoreConfig;
 use zalo_domain::events::DomainEvent;
 use zalo_domain::i18n::Lang;
+use zalo_domain::model::call::VideoEffectsConfig;
 use zalo_rtc::{CallHistoryMsg, RtcHost, SessionSnapshot};
 use zalo_storage::{CacheMessage, ConversationLastUpdate};
 
@@ -93,6 +95,23 @@ impl RtcHost for EngineContext {
     fn lang(&self) -> Lang {
         self.lang()
     }
+
+    fn noise_suppression_enabled(&self) -> bool {
+        self.app_config
+            .call_noise_suppression_override
+            .unwrap_or_else(|| self.call_noise_suppression.load(Ordering::Relaxed))
+    }
+
+    fn video_effects(&self) -> VideoEffectsConfig {
+        self.call_video_effects
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
+    fn selfie_seg_model_path(&self) -> PathBuf {
+        crate::media::vbg_download::selfie_seg_model_path(&self.data_dir)
+    }
 }
 
 /// Session-generation-bound [`RtcHost`] wrapper ensuring async VoIP callbacks (e.g.,
@@ -157,5 +176,17 @@ impl RtcHost for GuardedRtcHost {
 
     fn lang(&self) -> Lang {
         self.ctx.lang()
+    }
+
+    fn noise_suppression_enabled(&self) -> bool {
+        self.ctx.noise_suppression_enabled()
+    }
+
+    fn video_effects(&self) -> VideoEffectsConfig {
+        self.ctx.video_effects()
+    }
+
+    fn selfie_seg_model_path(&self) -> PathBuf {
+        self.ctx.selfie_seg_model_path()
     }
 }

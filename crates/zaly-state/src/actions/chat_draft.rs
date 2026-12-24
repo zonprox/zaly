@@ -53,7 +53,23 @@ pub(crate) fn resolve_picker_insert(engine: &ZaloEngine, code: &str, pos: &str) 
     )
 }
 
+/// Minimum quiet gap (ms) before live shortcode conversion runs, protecting OpenKey/EVKey
+/// synthetic-Backspace IME bursts from altering repeated diacritic characters.
+pub const IME_BURST_GUARD_MS: u64 = 80;
+
+/// Returns `true` when `draft` ends with an ASCII non-alphabetic character (e.g. `)`, `3`, ` `),
+/// preventing premature conversion of partial Latin/Vietnamese words.
+pub fn allows_instant_shortcode_trailing(draft: &str) -> bool {
+    draft
+        .chars()
+        .next_back()
+        .is_some_and(|c| c.is_ascii() && !c.is_ascii_alphabetic())
+}
+
 pub(crate) fn convert_instant_shortcode(engine: &ZaloEngine, draft: &str) -> Option<String> {
+    if !allows_instant_shortcode_trailing(draft) {
+        return None;
+    }
     zalo_content::shortcode::convert_instant_shortcode_with(draft, |c| colon_unicode(engine, c))
 }
 

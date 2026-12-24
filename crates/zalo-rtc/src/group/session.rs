@@ -114,6 +114,9 @@ pub async fn start(
     ring.long_partners = seen_ids;
 
     let payload = ring.requestcall_payload_long(1, group_id_str, &ring.long_partners);
+    if let Ok(mut g) = mgr.video_effects.lock() {
+        *g = host.video_effects();
+    }
     let (generation, early_preview) = {
         let mut st = mgr.lock()?;
         if st.ring.is_some() || st.call.is_some() || host.is_one_to_one_active() {
@@ -159,6 +162,7 @@ pub async fn start(
             stop: call_stop,
             cam_stop,
             fps: 20,
+            effects: mgr.video_effects.clone(),
         });
     }
     glog(
@@ -373,6 +377,9 @@ pub async fn accept(
         return Err("another call is already active".into());
     }
     let snap = host.session_snapshot()?;
+    if let Ok(mut g) = mgr.video_effects.lock() {
+        *g = host.video_effects();
+    }
     let (ring, generation) = {
         let mut st = mgr.lock()?;
         if st.call.is_some() || host.is_one_to_one_active() {

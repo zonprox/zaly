@@ -14,7 +14,7 @@ use crate::actions::chat_helpers::{find_msg_pos, resolve_msg_owner_uid_for_proto
 use crate::actions::{lang_of, toast_async_if_guard};
 use crate::runtime::spawn_bg;
 use crate::stores::chat::SelectedMsgKey;
-use crate::stores::types::ActiveModal;
+use crate::stores::types::{ActiveMenu, ActiveModal};
 
 pub use super::message_archive::{
     copy_msg, copy_text, load_recalled_page, open_msg_detail, refresh_hidden_msgs_now, remind_msg,
@@ -403,14 +403,23 @@ pub fn copy_selected_msgs(cx: &mut App) {
     }
 }
 
+fn dedup_indices_preserving_order(indices: &[usize]) -> Vec<usize> {
+    let mut seen = std::collections::HashSet::with_capacity(indices.len());
+    let mut out = Vec::with_capacity(indices.len());
+    for &idx in indices {
+        if seen.insert(idx) {
+            out.push(idx);
+        }
+    }
+    out
+}
+
 fn build_forward_snapshot_from_indices(
     from_tid: &str,
     messages: &[domain::Message],
     indices: &[usize],
 ) -> Option<(String, Vec<domain::Message>)> {
-    let mut uniq = indices.to_vec();
-    uniq.sort_unstable();
-    uniq.dedup();
+    let uniq = dedup_indices_preserving_order(indices);
     let snapshot: Vec<domain::Message> = uniq
         .into_iter()
         .filter_map(|i| messages.get(i).cloned())
@@ -420,6 +429,59 @@ fn build_forward_snapshot_from_indices(
     } else {
         Some((from_tid.to_string(), snapshot))
     }
+}
+
+/// Open the Forward modal for an ordered slice of message indices (e.g. an entire photo album),
+/// deduplicating while preserving exact caller order.
+pub fn open_forward_for_indices(indices: &[usize], cx: &mut App) {
+    let reg = AppRegistry::cloned(cx);
+    if !reg.logged_in(cx) || reg.session.read(cx).app_locked {
+        return;
+    }
+    let from_tid = reg.conversation.read(cx).active.clone().unwrap_or_default();
+    if !from_tid.is_empty() && !reg.conversation.read(cx).is_thread_unlocked(&from_tid) {
+        return;
+    }
+    let ordered = dedup_indices_preserving_order(indices);
+    let snap = {
+        let c = reg.chat.read(cx);
+        build_forward_snapshot_from_indices(&from_tid, &c.messages, &ordered)
+    };
+    let Some((tid, msgs)) = snap else {
+        return;
+    };
+    let valid_indices: Vec<usize> = ordered
+        .into_iter()
+        .filter(|&i| i < reg.chat.read(cx).messages.len())
+        .collect();
+    reg.overlay.update(cx, |o, cx| {
+        o.open_modal(ActiveModal::Forward {
+            msg_idx: None,
+            batch: Some(valid_indices),
+            search: String::new(),
+        });
+        o.forward_snapshot = Some((tid, msgs));
+        cx.notify();
+    });
+}
+
+/// Open the message context menu scoped to a single album tile (`single_tile: true`).
+pub fn open_message_menu_single_tile(idx: usize, x: f64, y: f64, cx: &mut App) {
+    let reg = AppRegistry::cloned(cx);
+    if !reg.logged_in(cx) || reg.session.read(cx).app_locked {
+        return;
+    }
+    reg.overlay.update(cx, |o, cx| {
+        o.close_popovers();
+        o.active_menu = Some(ActiveMenu::Message {
+            idx,
+            x,
+            y,
+            more: false,
+            single_tile: true,
+        });
+        cx.notify();
+    });
 }
 
 fn resolve_forward_batch_from_snapshot(
@@ -875,6 +937,37 @@ mod tests {
             multi,
             "[20/12/2026 09:30] Team Lead: Hello team\n[20/12/2026 09:31] You: On it!"
         );
+    }
+
+    #[test]
+    fn forward_indices_preserves_caller_order_and_deduplicates() {
+        let messages = vec![
+            domain::Message {
+                id: "m0".into(),
+                text: "zero".into(),
+                ..Default::default()
+            },
+            domain::Message {
+                id: "m1".into(),
+                text: "one".into(),
+                ..Default::default()
+            },
+            domain::Message {
+                id: "m2".into(),
+                text: "two".into(),
+                ..Default::default()
+            },
+            domain::Message {
+                id: "m3".into(),
+                text: "three".into(),
+                ..Default::default()
+            },
+        ];
+        let (tid, snap) =
+            build_forward_snapshot_from_indices("t1", &messages, &[3, 1, 3, 2, 1, 99]).unwrap();
+        assert_eq!(tid, "t1");
+        let ids: Vec<&str> = snap.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, vec!["m3", "m1", "m2"]);
     }
 
     #[test]

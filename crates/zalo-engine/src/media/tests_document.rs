@@ -419,3 +419,45 @@ async fn loads_local_pdf_docx_and_rejects_spoofed_xls_and_svg_dtd() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn preview_http_404_and_410_map_to_expired_error() {
+    use super::document_preview::map_preview_http_status;
+    assert_eq!(
+        map_preview_http_status(reqwest::StatusCode::NOT_FOUND),
+        DocumentPreviewError::Expired
+    );
+    assert_eq!(
+        map_preview_http_status(reqwest::StatusCode::GONE),
+        DocumentPreviewError::Expired
+    );
+    assert!(matches!(
+        map_preview_http_status(reqwest::StatusCode::INTERNAL_SERVER_ERROR),
+        DocumentPreviewError::Network(_)
+    ));
+}
+
+#[test]
+fn effective_file_name_falls_back_on_numeric_suffix_and_preserves_valid_extensions() {
+    use super::document_preview::effective_file_name;
+
+    assert_eq!(
+        effective_file_name("Sales.2026.01", "https://cdn.zdn.vn/files/sales.csv"),
+        "sales.csv"
+    );
+    assert_eq!(
+        effective_file_name("Monthly Report", "https://cdn.zdn.vn/files/report.pdf?dl=1"),
+        "report.pdf"
+    );
+    assert_eq!(
+        effective_file_name(
+            "[Invoice] report.v2.final.pdf",
+            "https://cdn.zdn.vn/file.bin"
+        ),
+        "[Invoice] report.v2.final.pdf"
+    );
+    assert_eq!(
+        effective_file_name("Dockerfile", "https://cdn.zdn.vn/blob"),
+        "Dockerfile"
+    );
+}

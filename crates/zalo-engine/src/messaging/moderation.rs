@@ -14,6 +14,12 @@ pub(crate) use super::moderation_pin::{
     set_hidden_verified, set_thread_pin, set_thread_pin_verified, sync_server_hidden_pin_md5,
     thread_pin_ids, verify_thread_pin, verify_thread_pin_async,
 };
+#[cfg(test)]
+pub(crate) use super::moderation_thread::finalize_delete_conversation_local;
+pub(crate) use super::moderation_thread::{
+    delete_conversation, delete_conversation_after_leave, get_pin_conversations,
+    set_pin_conversation,
+};
 use super::now_millis;
 use crate::context::EngineContext;
 use crate::wire_mappers::message::hidden_msg_item_from_row;
@@ -264,26 +270,6 @@ pub(crate) fn recent_activity_events(
         .recent_activity_events_with_lang(my_name, limit, ctx.lang())
 }
 
-pub(crate) async fn get_pin_conversations(ctx: &EngineContext) -> Result<Value, String> {
-    let parts = ctx.session_parts()?;
-    let mut proto_ctx: Context = parts.ctx;
-    proto_ctx.api_type = PC_API_TYPE;
-    proto_ctx.api_version = PC_API_VERSION;
-    let host = zalo_protocol::http::resolve_host(&ctx.service_map_value(), &["conversation"])
-        .unwrap_or_else(|| "https://tt-convers-wpa.chat.zalo.me".to_string());
-    let v = zalo_protocol::http::pc_get_with_cookies(
-        &proto_ctx,
-        &parts.secret,
-        &host,
-        "/api/pinconvers/list",
-        &json!({"imei": parts.imei}),
-        Some(&parts.cookies),
-    )
-    .await
-    .map_err(|e| e.to_string())?;
-    Ok(v.get("data").cloned().unwrap_or(v))
-}
-
 pub(crate) async fn get_mute(ctx: &EngineContext) -> Result<Value, String> {
     let parts = ctx.session_parts()?;
     let mut proto_ctx: Context = parts.ctx;
@@ -302,41 +288,6 @@ pub(crate) async fn get_mute(ctx: &EngineContext) -> Result<Value, String> {
     .await
     .map_err(|e| e.to_string())?;
     Ok(v.get("data").cloned().unwrap_or(v))
-}
-
-pub(crate) async fn set_pin_conversation(
-    ctx: &EngineContext,
-    thread_id: &str,
-    pinned: bool,
-) -> Result<(), String> {
-    let guard = ctx.session_guard();
-    let parts = ctx.session_parts()?;
-    let mut proto_ctx: Context = parts.ctx;
-    proto_ctx.api_type = PC_API_TYPE;
-    proto_ctx.api_version = PC_API_VERSION;
-    let prefix = if ctx.is_group(thread_id) { "g" } else { "u" };
-    let host = zalo_protocol::http::resolve_host(&ctx.service_map_value(), &["conversation"])
-        .unwrap_or_else(|| "https://tt-convers-wpa.chat.zalo.me".to_string());
-    zalo_protocol::http::pc_post(
-        &proto_ctx,
-        &parts.secret,
-        &host,
-        "/api/pinconvers/updatev2",
-        &json!({
-            "actionType": if pinned { 1 } else { 2 },
-            "conversations": [format!("{prefix}{thread_id}")],
-            "tab": 1,
-        }),
-        Some(&parts.cookies),
-    )
-    .await
-    .map_err(|e| e.to_string())?;
-    if !ctx.check_session_guard(&guard) {
-        return Err("session changed".into());
-    }
-    ctx.db
-        .set_conversation_flags(thread_id, None, None, Some(pinned), None);
-    Ok(())
 }
 
 pub(crate) async fn set_mute(
@@ -634,119 +585,6 @@ pub(crate) async fn set_unread_mark(
     } else {
         ctx.db.mark_thread_read(thread_id);
     }
-    Ok(())
-}
-
-pub(crate) async fn delete_conversation(
-    ctx: &EngineContext,
-    thread_id: &str,
-) -> Result<(), String> {
-    let guard = ctx.session_guard();
-    let parts = ctx.session_parts()?;
-    let mut proto_ctx: Context = parts.ctx;
-    proto_ctx.api_type = PC_API_TYPE;
-    proto_ctx.api_version = PC_API_VERSION;
-    let is_group = ctx.is_group(thread_id);
-    let latest = ctx
-        .db
-        .history(thread_id, None, None, 1)
-        .ok()
-        .and_then(|mut v| v.pop());
-    let last_msg_id = latest
-        .as_ref()
-        .map(|m| m.msg_id.as_str())
-        .filter(|s| !s.is_empty())
-        .unwrap_or("0")
-        .to_string();
-    let last_cli_id = latest
-        .as_ref()
-        .map(|m| m.cli_msg_id.as_str())
-        .filter(|s| !s.is_empty())
-        .unwrap_or("0")
-        .to_string();
-    let last_ts = latest.as_ref().map(|m| m.ts).unwrap_or(0);
-    let conv_last_ts = ctx
-        .db
-        .conversations()
-        .into_iter()
-        .find(|c| c.id == thread_id)
-        .map(|c| c.last_ts)
-        .unwrap_or(0);
-    let cutoff_ts = last_ts.max(conv_last_ts).max(now_millis());
-    let owner_id = latest
-        .as_ref()
-        .map(|m| m.sender_uid.as_str())
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| {
-            let from_me = latest.as_ref().is_some_and(|m| m.from == "me");
-            if from_me {
-                proto_ctx.uid.clone().unwrap_or_else(|| "0".to_string())
-            } else {
-                thread_id.to_string()
-            }
-        });
-    let conver = json!({
-        "ownerId": owner_id,
-        "cliMsgId": last_cli_id,
-        "globalMsgId": last_msg_id,
-        "ts": last_ts,
-    });
-    let smap = ctx.service_map_value();
-    let (host, path, payload) = if is_group {
-        let host = zalo_protocol::http::resolve_host(&smap, &["group"])
-            .unwrap_or_else(|| "https://tt-group-wpa.chat.zalo.me".to_string());
-        (
-            host,
-            "/api/group/deleteconver",
-            json!({
-                "grid": thread_id,
-                "cliMsgId": last_cli_id,
-                "conver": conver,
-                "onlyMe": 1,
-                "imei": parts.imei,
-            }),
-        )
-    } else {
-        let host = zalo_protocol::http::resolve_host(&smap, &["chat", "chat4"])
-            .unwrap_or_else(|| "https://tt-chat4-wpa.chat.zalo.me".to_string());
-        (
-            host,
-            "/api/message/deleteconver",
-            json!({
-                "toid": thread_id,
-                "cliMsgId": last_cli_id,
-                "conver": conver,
-                "onlyMe": 1,
-                "imei": parts.imei,
-            }),
-        )
-    };
-    zalo_protocol::http::pc_post(
-        &proto_ctx,
-        &parts.secret,
-        &host,
-        path,
-        &payload,
-        Some(&parts.cookies),
-    )
-    .await
-    .map_err(|e| e.to_string())?;
-    if !ctx.check_session_guard(&guard) {
-        return Err("session changed".into());
-    }
-    finalize_delete_conversation_local(ctx, thread_id, cutoff_ts)
-}
-
-pub(crate) fn finalize_delete_conversation_local(
-    ctx: &EngineContext,
-    thread_id: &str,
-    cutoff_ts: i64,
-) -> Result<(), String> {
-    ctx.db
-        .delete_thread_local_before(thread_id, cutoff_ts)
-        .map_err(|e| e.to_string())?;
-    ctx.msg_caches.invalidate_thread_msg_cache(thread_id);
     Ok(())
 }
 

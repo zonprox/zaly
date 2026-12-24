@@ -102,7 +102,7 @@ jobs:
     if: github.event_name == 'push' || inputs.build_linux_rpm
     runs-on: ubuntu-24.04
     container:
-      image: fedora:42@sha256:99e203b80b1c3d8f7e161ec10a68fd02b081ef83a3963553e513c82846b97814
+      image: fedora:44@sha256:15da97ed9aa94dd3d92c3925eb89520f6c80e07ea7ee24cba848d1f8b6912b3e
     steps:
       - name: Require embedded updater public key on tag releases
         if: startsWith(github.ref, 'refs/tags/v')
@@ -114,16 +114,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install Fedora build deps + pinned Rustup (1.29.3)
+      - name: Install Fedora build deps + pinned Rustup (1.29.4)
         run: |
           dnf install -y --setopt=install_weak_deps=False \
             gcc gcc-c++ cmake pkgconf-pkg-config rpm-build git curl \
             openssl-devel dbus-devel \
             vulkan-loader-devel wayland-devel libxkbcommon-devel libxkbcommon-x11-devel \
             libxcb-devel fontconfig-devel alsa-lib-devel opus-devel
-          RUSTUP_VERSION="1.29.3"
+          RUSTUP_VERSION="1.29.4"
           RUSTUP_INIT_URL="https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/x86_64-unknown-linux-gnu/rustup-init"
-          RUSTUP_INIT_SHA256="b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55"
+          RUSTUP_INIT_SHA256="dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13"
           curl --proto '=https' --tlsv1.2 -fsSL -o /tmp/rustup-init "$RUSTUP_INIT_URL"
           echo "${RUSTUP_INIT_SHA256}  /tmp/rustup-init" | sha256sum -c -
           chmod +x /tmp/rustup-init
@@ -172,7 +172,7 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           if (-not (Get-Command cmake -ErrorAction SilentlyContinue)) {
-            choco install cmake --version=4.5.0 --installargs 'ADD_CMAKE_TO_PATH=System' -y
+            choco install cmake --version=4.5.2 --installargs 'ADD_CMAKE_TO_PATH=System' -y
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
           if (-not (Get-Command nasm -ErrorAction SilentlyContinue)) {
@@ -185,7 +185,7 @@ jobs:
             "C:\Program Files\NASM" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           }
           if (-not (Test-Path "C:\Strawberry\perl\bin\perl.exe")) {
-            choco install strawberryperl --version=5.42.3.1 -y
+            choco install strawberryperl --version=5.42.3.2 -y
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
           if (-not (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) {
@@ -525,7 +525,7 @@ jobs:
             --assets-dir release-assets \
             --require-signing
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3.0.6
+        uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3.1.0
         with:
           tag_name: ${{ github.ref_name }}
           draft: false

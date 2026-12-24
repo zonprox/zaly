@@ -158,6 +158,8 @@ impl Default for AntiRecallPolicy {
 /// Allowed UI text zoom presets in percent (`80%`..`200%`, with `100` = default 1:1 Apple macOS scale).
 pub const UI_SCALE_PRESETS: &[u16] = &[80, 90, 100, 110, 125, 150, 200];
 
+pub use crate::model::call::{VideoEffectsConfig, VideoFilter, VirtualBgMode, VirtualBgPreset};
+
 /// Clamp manual UI zoom percentage to the supported range (`80..=200`).
 pub const fn sanitize_ui_scale_pct(v: u16) -> u16 {
     if v < 80 {
@@ -327,6 +329,14 @@ pub struct ShellSettings {
     pub ocr_auto_detect_lightbox: bool,
     pub ocr_active_pack: String,
     pub custom_hotkeys: BTreeMap<String, String>,
+    pub call_input_device: String,
+    pub call_output_device: String,
+    pub call_camera_device: String,
+    pub call_noise_suppression: bool,
+    pub video_mirror: bool,
+    pub video_filter: VideoFilter,
+    pub virtual_bg_mode: VirtualBgMode,
+    pub virtual_bg_custom_path: Option<String>,
 }
 
 impl Default for ShellSettings {
@@ -388,6 +398,14 @@ impl Default for ShellSettings {
             ocr_auto_detect_lightbox: true,
             ocr_active_pack: "latin".to_string(),
             custom_hotkeys: BTreeMap::new(),
+            call_input_device: String::new(),
+            call_output_device: String::new(),
+            call_camera_device: String::new(),
+            call_noise_suppression: true,
+            video_mirror: true,
+            video_filter: VideoFilter::Natural,
+            virtual_bg_mode: VirtualBgMode::None,
+            virtual_bg_custom_path: None,
         }
     }
 }
@@ -451,9 +469,26 @@ pub struct ShellSettingsPatch {
     pub ocr_auto_detect_lightbox: Option<bool>,
     pub ocr_active_pack: Option<String>,
     pub custom_hotkeys: Option<BTreeMap<String, String>>,
+    pub call_input_device: Option<String>,
+    pub call_output_device: Option<String>,
+    pub call_camera_device: Option<String>,
+    pub call_noise_suppression: Option<bool>,
+    pub video_mirror: Option<bool>,
+    pub video_filter: Option<VideoFilter>,
+    pub virtual_bg_mode: Option<VirtualBgMode>,
+    pub virtual_bg_custom_path: Option<String>,
 }
 
 impl ShellSettings {
+    /// Build a [`VideoEffectsConfig`] snapshot from the persisted shell settings.
+    pub fn video_effects_config(&self) -> VideoEffectsConfig {
+        VideoEffectsConfig {
+            mirror: self.video_mirror,
+            filter: self.video_filter,
+            virtual_bg: self.virtual_bg_mode,
+            custom_bg_path: self.virtual_bg_custom_path.clone(),
+        }
+    }
     /// Extract engine-level Anti-Recall capture settings.
     pub fn anti_recall_policy(&self) -> AntiRecallPolicy {
         AntiRecallPolicy {
@@ -736,6 +771,49 @@ impl ShellSettings {
                 .collect();
             if !next.is_empty() {
                 out.quick_react_bar = next;
+            }
+        }
+        let clean_dev = |s: &str| -> Option<String> {
+            let trimmed = s.trim();
+            if trimmed.len() <= 512 && !trimmed.chars().any(char::is_control) {
+                Some(trimmed.to_string())
+            } else {
+                None
+            }
+        };
+        if let Some(ref s) = patch.call_input_device
+            && let Some(clean) = clean_dev(s)
+        {
+            out.call_input_device = clean;
+        }
+        if let Some(ref s) = patch.call_output_device
+            && let Some(clean) = clean_dev(s)
+        {
+            out.call_output_device = clean;
+        }
+        if let Some(ref s) = patch.call_camera_device
+            && let Some(clean) = clean_dev(s)
+        {
+            out.call_camera_device = clean;
+        }
+        if let Some(v) = patch.call_noise_suppression {
+            out.call_noise_suppression = v;
+        }
+        if let Some(v) = patch.video_mirror {
+            out.video_mirror = v;
+        }
+        if let Some(v) = patch.video_filter {
+            out.video_filter = v;
+        }
+        if let Some(v) = patch.virtual_bg_mode {
+            out.virtual_bg_mode = v;
+        }
+        if let Some(ref s) = patch.virtual_bg_custom_path {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                out.virtual_bg_custom_path = None;
+            } else if trimmed.len() <= 1024 && !trimmed.chars().any(char::is_control) {
+                out.virtual_bg_custom_path = Some(trimmed.to_string());
             }
         }
         out

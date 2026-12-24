@@ -598,6 +598,11 @@ pub fn render_message_row(
 
             let can_show_toolbar = !select_mode && !is_recalled;
             let album_count = if is_photo_album { run.len() } else { 0 };
+            let album_run = if is_photo_album && run.len() > 1 {
+                run.clone()
+            } else {
+                Vec::new()
+            };
             let hover_toolbar_w = if album_count > 1 {
                 if is_narrow_chat { 122.0 } else { 138.0 }
             } else if is_narrow_chat {
@@ -608,7 +613,7 @@ pub fn render_message_row(
             let hover_toolbar = if can_show_toolbar && is_row_hovered {
                 Some(render_hover_toolbar(
                     msg_idx,
-                    album_count,
+                    album_run,
                     is_narrow_chat,
                     lang,
                     pal,
@@ -676,10 +681,8 @@ pub fn render_message_row(
                 .flex_col()
                 .child(masked_bubble);
             let mut has_visible_reactions = false;
-            if let Some((pills, has_pills)) = rx_pills
-                && has_pills
-            {
-                has_visible_reactions = true;
+            if let Some((pills, has_pills)) = rx_pills {
+                has_visible_reactions = has_pills;
                 bubble_anchor = bubble_anchor.child(
                     div()
                         .w_full()

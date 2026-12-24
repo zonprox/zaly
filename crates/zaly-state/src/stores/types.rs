@@ -90,12 +90,12 @@ pub enum SettingsTab {
     #[default]
     General = 0,
     Appearance = 1,
-    Privacy = 2,
-    Sound = 3,
+    Sound = 2,
+    Privacy = 3,
     CaptureOcr = 4,
     Hotkeys = 5,
-    Data = 6,
-    QuickReply = 7,
+    QuickReply = 6,
+    Data = 7,
     System = 8,
 }
 
@@ -107,12 +107,12 @@ impl SettingsTab {
     pub const fn from_index(idx: usize) -> Self {
         match idx {
             1 => Self::Appearance,
-            2 => Self::Privacy,
-            3 => Self::Sound,
+            2 => Self::Sound,
+            3 => Self::Privacy,
             4 => Self::CaptureOcr,
             5 => Self::Hotkeys,
-            6 => Self::Data,
-            7 => Self::QuickReply,
+            6 => Self::QuickReply,
+            7 => Self::Data,
             8 => Self::System,
             _ => Self::General,
         }
@@ -122,12 +122,12 @@ impl SettingsTab {
         match self {
             Self::General => "general",
             Self::Appearance => "appearance",
-            Self::Privacy => "privacy",
             Self::Sound => "sound",
+            Self::Privacy => "privacy",
             Self::CaptureOcr => "capture_ocr",
             Self::Hotkeys => "hotkeys",
-            Self::Data => "data",
             Self::QuickReply => "quick_reply",
+            Self::Data => "data",
             Self::System => "system",
         }
     }
@@ -135,12 +135,12 @@ impl SettingsTab {
     pub fn from_key(key: &str) -> Self {
         match key.trim().to_ascii_lowercase().as_str() {
             "appearance" => Self::Appearance,
-            "privacy" => Self::Privacy,
             "sound" => Self::Sound,
+            "privacy" => Self::Privacy,
             "capture_ocr" => Self::CaptureOcr,
             "hotkeys" => Self::Hotkeys,
-            "data" => Self::Data,
             "quick_reply" => Self::QuickReply,
+            "data" => Self::Data,
             "system" => Self::System,
             _ => Self::General,
         }
@@ -315,6 +315,7 @@ pub enum ActiveMenu {
         x: f64,
         y: f64,
         more: bool,
+        single_tile: bool,
     },
     Thread {
         tid: String,

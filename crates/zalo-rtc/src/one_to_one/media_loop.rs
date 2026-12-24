@@ -207,23 +207,25 @@ pub(crate) async fn media_loop(params: MediaLoopParams) -> Result<(), Box<dyn st
     }
 
     let (mic_dev, spk_dev) = devices::preferred_audio_devices(host.data_dir());
-    let mut audio = match AudioEngine::start(&mic_dev, &spk_dev) {
-        Ok(a) => {
-            log(
-                host.as_ref(),
-                format!("audio started mic={mic_dev} spk={spk_dev}"),
-            );
-            a
-        }
-        Err(e) if mic_dev != "default" || spk_dev != "default" => {
-            log(
-                host.as_ref(),
-                format!("audio fallback default (mic={mic_dev} spk={spk_dev} err={e})"),
-            );
-            AudioEngine::start("default", "default")?
-        }
-        Err(e) => return Err(e.into()),
-    };
+    let noise_suppression = host.noise_suppression_enabled();
+    let mut audio =
+        match AudioEngine::start_with_noise_suppression(&mic_dev, &spk_dev, noise_suppression) {
+            Ok(a) => {
+                log(
+                    host.as_ref(),
+                    format!("audio started mic={mic_dev} spk={spk_dev} ns={noise_suppression}"),
+                );
+                a
+            }
+            Err(e) if mic_dev != "default" || spk_dev != "default" => {
+                log(
+                    host.as_ref(),
+                    format!("audio fallback default (mic={mic_dev} spk={spk_dev} err={e})"),
+                );
+                AudioEngine::start_with_noise_suppression("default", "default", noise_suppression)?
+            }
+            Err(e) => return Err(e.into()),
+        };
     let audio_muted = audio.muted_flag();
     audio_muted.store(muted.load(Ordering::Relaxed), Ordering::Relaxed);
     let captured = audio.take_captured().ok_or("failed to open microphone")?;
@@ -252,6 +254,7 @@ pub(crate) async fn media_loop(params: MediaLoopParams) -> Result<(), Box<dyn st
     let mut cam_on = video && !cam_start_off;
     let mut speaker_off = false;
     let mut cam_stop: Option<Arc<AtomicBool>> = None;
+    let video_effects = Arc::new(Mutex::new(host.video_effects()));
     if video {
         if cam_start_off {
             send_call_conf(&sig, &ctx, &snap, &peer, call_id, false, false).await;
@@ -265,6 +268,7 @@ pub(crate) async fn media_loop(params: MediaLoopParams) -> Result<(), Box<dyn st
                 transport.clone(),
                 cs.clone(),
                 20,
+                video_effects.clone(),
             );
             cam_stop = Some(cs);
             send_call_conf(&sig, &ctx, &snap, &peer, call_id, false, true).await;
@@ -485,6 +489,7 @@ pub(crate) async fn media_loop(params: MediaLoopParams) -> Result<(), Box<dyn st
                                 transport.clone(),
                                 cs.clone(),
                                 20,
+                                video_effects.clone(),
                             );
                             cam_stop = Some(cs);
                             cam_on = true;
@@ -618,6 +623,7 @@ pub(crate) async fn media_loop(params: MediaLoopParams) -> Result<(), Box<dyn st
                                     transport.clone(),
                                     cs.clone(),
                                     20,
+                                    video_effects.clone(),
                                 );
                                 cam_stop = Some(cs);
                                 cam_on = true;
@@ -654,6 +660,36 @@ pub(crate) async fn media_loop(params: MediaLoopParams) -> Result<(), Box<dyn st
                         }
                         if let Some(outp) = output {
                             audio.set_output_device(&outp);
+                        }
+                    }
+                    Some(Cmd::SetNoiseSuppression(enabled)) => {
+                        audio.set_noise_suppression(enabled);
+                    }
+                    Some(Cmd::SetVideoEffects(next)) => {
+                        let prev_pipeline = video_effects
+                            .lock()
+                            .map(|g| g.needs_pixel_pipeline())
+                            .unwrap_or(false);
+                        let next_pipeline = next.needs_pixel_pipeline();
+                        if let Ok(mut guard) = video_effects.lock() {
+                            *guard = next;
+                        }
+                        if cam_on && !sharing_screen && prev_pipeline != next_pipeline {
+                            if let Some(cs) = cam_stop.take() {
+                                cs.store(true, Ordering::Relaxed);
+                            }
+                            tokio::time::sleep(Duration::from_millis(120)).await;
+                            let cs = Arc::new(AtomicBool::new(false));
+                            start_capture_with_preview(
+                                host.clone(),
+                                frames.clone(),
+                                call_id,
+                                transport.clone(),
+                                cs.clone(),
+                                20,
+                                video_effects.clone(),
+                            );
+                            cam_stop = Some(cs);
                         }
                     }
                 }

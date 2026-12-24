@@ -21,6 +21,21 @@ use crate::context::EngineContext;
 
 pub(crate) use super::download_guard::*;
 
+pub(crate) fn map_http_download_error(
+    lang: zalo_domain::i18n::Lang,
+    status: reqwest::StatusCode,
+    kind_label: &str,
+) -> String {
+    if matches!(
+        status,
+        reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::GONE
+    ) {
+        zalo_domain::model::DocumentPreviewError::Expired.localized(lang)
+    } else {
+        format!("{kind_label}: HTTP {status}")
+    }
+}
+
 fn photo_raw_lock(ctx: &EngineContext, key: &str) -> Arc<tokio::sync::Mutex<()>> {
     let mut guard = ctx
         .media_download_locks
@@ -183,7 +198,11 @@ pub(crate) async fn photo_raw(ctx: &EngineContext, url: &str) -> Result<Vec<u8>,
         .await
         .map_err(|e| e.to_string())?;
     if !resp.status().is_success() {
-        return Err(format!("image download failed: HTTP {}", resp.status()));
+        return Err(map_http_download_error(
+            ctx.lang(),
+            resp.status(),
+            "image download failed",
+        ));
     }
     validate_media_response_url(resp.url())?;
     let ctype = resp
@@ -298,7 +317,11 @@ pub(crate) async fn photo_thumb(
         .await
         .map_err(|e| e.to_string())?;
     if !resp.status().is_success() {
-        return Err(format!("image download failed: HTTP {}", resp.status()));
+        return Err(map_http_download_error(
+            ctx.lang(),
+            resp.status(),
+            "image download failed",
+        ));
     }
     validate_media_response_url(resp.url())?;
     let ctype = resp
@@ -785,7 +808,11 @@ async fn stream_download_to_path(
     }
     let mut resp = req.send().await.map_err(|e| e.to_string())?;
     if !resp.status().is_success() {
-        return Err(format!("media download failed: HTTP {}", resp.status()));
+        return Err(map_http_download_error(
+            ctx.lang(),
+            resp.status(),
+            "media download failed",
+        ));
     }
     validate_media_response_url(resp.url())?;
     let ctype = resp

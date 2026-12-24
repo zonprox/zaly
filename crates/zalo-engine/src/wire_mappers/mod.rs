@@ -195,4 +195,53 @@ mod tests {
         assert!(v_att.href.is_empty());
         assert!(v_att.url.is_empty());
     }
+
+    #[test]
+    fn decode_file_attachment_preserves_bracket_and_multidot_filenames() {
+        let base_row = StoredHistoryRow {
+            from: "them".into(),
+            sender: "Peer".into(),
+            sender_uid: "u2".into(),
+            text: "[Tệp]".into(),
+            ts: 2000,
+            msg_id: "m2".into(),
+            cli_msg_id: "c2".into(),
+            msg_type: "share.file".into(),
+            content:
+                r#"{"title":"[Invoice] report.v2.final.pdf","href":"https://f1.zdn.vn/abc.bin"}"#
+                    .into(),
+            starred: false,
+            reactions: BTreeMap::new(),
+            reaction_users: BTreeMap::new(),
+            hidden: false,
+            seen: None,
+            delivered: None,
+        };
+        let msg = message_from_history_row(&base_row);
+        let att = msg.attachment.expect("attachment");
+        assert_eq!(att.title, "[Invoice] report.v2.final.pdf");
+
+        // When title is a generic placeholder like [Tệp] but text has the bracketed filename, preserve text.
+        let from_text_row = StoredHistoryRow {
+            text: "[Invoice] report.v2.final.pdf".into(),
+            content: r#"{"title":"[Tệp]","href":"https://f1.zdn.vn/abc.bin"}"#.into(),
+            ..base_row.clone()
+        };
+        let msg2 = message_from_history_row(&from_text_row);
+        assert_eq!(
+            msg2.attachment.expect("att2").title,
+            "[Invoice] report.v2.final.pdf"
+        );
+
+        // When both title and text are generic placeholders, fall back to URL filename.
+        let fallback_row = StoredHistoryRow {
+            text: "[File]".into(),
+            content:
+                r#"{"title":"[Tập tin]","href":"https://f1.zdn.vn/files/q1_summary.pdf?dl=1"}"#
+                    .into(),
+            ..base_row
+        };
+        let msg3 = message_from_history_row(&fallback_row);
+        assert_eq!(msg3.attachment.expect("att3").title, "q1_summary.pdf");
+    }
 }

@@ -20,6 +20,8 @@ mod privacy_anti_recall;
 mod privacy_lock;
 pub mod quick_reply;
 pub mod sound;
+mod sound_devices;
+mod sound_video;
 pub mod system;
 mod system_diagnostics;
 

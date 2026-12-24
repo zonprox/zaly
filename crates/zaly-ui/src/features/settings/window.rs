@@ -63,6 +63,7 @@ pub fn close_settings_window(cx: &mut App) {
         None
     };
     actions::media::stop_sound_preview(cx);
+    actions::call_devices::stop_all_device_tests(cx);
     if let Some(wh) = taken {
         let _ = wh.update(cx, |_, window, _| window.remove_window());
     }
@@ -157,6 +158,7 @@ pub fn open_or_focus_settings_window(target_tab: Option<SettingsTab>, cx: &mut A
                 slot.pending_tab = None;
             }
             actions::media::stop_sound_preview(cx);
+            actions::call_devices::stop_all_device_tests(cx);
             if let Some(reg) = AppRegistry::try_get(cx).cloned() {
                 reg.overlay.update(cx, |_, cx| cx.notify());
             }

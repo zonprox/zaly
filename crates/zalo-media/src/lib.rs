@@ -21,11 +21,12 @@ pub mod video;
 
 // Compatibility & convenience top-level re-exports.
 pub use audio::{
-    AudioEngine, AudioError, DecodedVoiceWav, DeviceInfo, FRAME_SAMPLES, GroupAudioEngine,
-    MAX_PACKET, MAX_VOICE_DURATION_SECS, MAX_VOICE_INPUT_BYTES, MAX_VOICE_WAV_BYTES,
-    MultiStreamOpusMixer, OpusDecoder, OpusEncoder, SAMPLE_RATE, SPEAKING_HOLD_TICKS,
-    SPEAKING_RMS_THRESHOLD, ZaloAudioDevicePort, decode_voice_to_wav, frame_rms,
-    list_audio_device_pairs, list_devices, resample_linear,
+    AdaptiveOpusJitterBuffer, AudioDenoiser, AudioEngine, AudioError, AudioTestSession,
+    DecodedVoiceWav, DeviceInfo, FRAME_SAMPLES, GroupAudioEngine, MAX_PACKET,
+    MAX_VOICE_DURATION_SECS, MAX_VOICE_INPUT_BYTES, MAX_VOICE_WAV_BYTES, MultiStreamOpusMixer,
+    OpusDecoder, OpusEncoder, SAMPLE_RATE, SPEAKING_HOLD_TICKS, SPEAKING_RMS_THRESHOLD,
+    StreamingDownsampler, StreamingUpsampler, ZaloAudioDevicePort, decode_voice_to_wav, frame_rms,
+    list_audio_device_pairs, list_devices, play_speaker_test_chime, resample_linear,
 };
 pub use decode::{DecodedFrame, LiveVideoDecoder, ZaloMediaPipelinePort};
 pub use error::MediaError;
@@ -36,7 +37,11 @@ pub use image::{
 };
 pub use screen::{PortalCastSession, ScreenCaptureSession, ScreenCapturer, open_portal_stream};
 pub use video::{
-    AnnexBParser, VideoCapture, VideoError, ZaloVideoDevicePort, apply_no_window,
-    camera_input_and_filter_args, ffmpeg_executable, is_ir_camera_label, list_video_devices,
-    packetize_nal, parse_avfoundation_screen_index, preferred_camera_device, resolve_media_tool,
+    AnnexBParser, PresetBgLoader, RawCameraKiller, RawCameraStream, SELFIE_SEG_MAX_BYTES,
+    SELFIE_SEG_MODEL_BYTES, SELFIE_SEG_MODEL_SHA256, SELFIE_SEG_MODEL_URL, SelfieSegmenter,
+    VideoCapture, VideoEffectsProcessor, VideoError, ZaloVideoDevicePort, apply_color_filter,
+    apply_no_window, apply_video_effects, camera_input_and_filter_args, ffmpeg_executable,
+    is_ir_camera_label, list_video_devices, mirror_rgb_horizontal, packetize_nal,
+    parse_avfoundation_screen_index, preferred_camera_device, raw_camera_input_and_filter_args,
+    resolve_media_tool,
 };

@@ -233,3 +233,72 @@ fn window_geometry_is_chat_layout_accepts_narrow_and_rejects_login() {
     };
     assert!(!login_hidpi.is_chat_layout());
 }
+
+#[test]
+fn call_and_video_settings_defaults_patch_and_serde_roundtrip() {
+    let legacy: ShellSettings = serde_json::from_str("{}").expect("empty json");
+    assert!(legacy.call_noise_suppression);
+    assert!(legacy.video_mirror);
+    assert_eq!(legacy.video_filter, VideoFilter::Natural);
+    assert_eq!(legacy.virtual_bg_mode, VirtualBgMode::None);
+    assert_eq!(legacy.virtual_bg_custom_path, None);
+    assert!(legacy.call_input_device.is_empty());
+    assert!(legacy.call_output_device.is_empty());
+    assert!(legacy.call_camera_device.is_empty());
+
+    let patched = legacy.apply_patch(&ShellSettingsPatch {
+        call_input_device: Some("  mic-usb  ".into()),
+        call_output_device: Some("  spk-usb  ".into()),
+        call_camera_device: Some("  /dev/video0  ".into()),
+        call_noise_suppression: Some(false),
+        video_mirror: Some(false),
+        video_filter: Some(VideoFilter::Crisp),
+        virtual_bg_mode: Some(VirtualBgMode::Preset(VirtualBgPreset::Studio)),
+        virtual_bg_custom_path: Some("  /tmp/custom_vbg.png  ".into()),
+        ..Default::default()
+    });
+    assert_eq!(patched.call_input_device, "mic-usb");
+    assert_eq!(patched.call_output_device, "spk-usb");
+    assert_eq!(patched.call_camera_device, "/dev/video0");
+    assert!(!patched.call_noise_suppression);
+    assert!(!patched.video_mirror);
+    assert_eq!(patched.video_filter, VideoFilter::Crisp);
+    assert_eq!(
+        patched.virtual_bg_mode,
+        VirtualBgMode::Preset(VirtualBgPreset::Studio)
+    );
+    assert_eq!(
+        patched.virtual_bg_custom_path.as_deref(),
+        Some("/tmp/custom_vbg.png")
+    );
+
+    let cfg = patched.video_effects_config();
+    assert!(cfg.needs_pixel_pipeline());
+    assert!(
+        !VideoEffectsConfig {
+            mirror: false,
+            filter: VideoFilter::Natural,
+            virtual_bg: VirtualBgMode::None,
+            custom_bg_path: None,
+        }
+        .needs_pixel_pipeline()
+    );
+
+    let cleared = patched.apply_patch(&ShellSettingsPatch {
+        virtual_bg_custom_path: Some("   ".into()),
+        ..Default::default()
+    });
+    assert_eq!(cleared.virtual_bg_custom_path, None);
+
+    let json = serde_json::to_string(&patched).expect("serialize");
+    let back: ShellSettings = serde_json::from_str(&json).expect("deserialize");
+    assert_eq!(back, patched);
+
+    let legacy_none: VideoFilter = serde_json::from_str(r#""none""#).expect("alias none");
+    assert_eq!(legacy_none, VideoFilter::Natural);
+    assert_eq!(VideoFilter::from_id("warm"), VideoFilter::Warm);
+    assert_eq!(
+        VirtualBgPreset::from_id("cafe"),
+        Some(VirtualBgPreset::Cafe)
+    );
+}

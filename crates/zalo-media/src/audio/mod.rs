@@ -1,9 +1,12 @@
 //! Opus 16 kHz mono codecs, multi-SSRC mixer, and cross-platform audio capture/playback.
 
 pub mod codec;
+pub mod denoise;
 pub mod devices;
 pub mod engine;
+pub mod jitter;
 pub mod mixer;
+pub mod test_session;
 pub mod voice_decode;
 
 use thiserror::Error;
@@ -41,10 +44,15 @@ impl From<AudioError> for MediaError {
     }
 }
 
-pub use codec::{OpusDecoder, OpusEncoder, StreamingDownsampler, resample_linear};
+pub use codec::{
+    OpusDecoder, OpusEncoder, StreamingDownsampler, StreamingUpsampler, resample_linear,
+};
+pub use denoise::AudioDenoiser;
 pub use devices::{DeviceInfo, ZaloAudioDevicePort, list_audio_device_pairs, list_devices};
 pub use engine::{AudioEngine, GroupAudioEngine};
+pub use jitter::AdaptiveOpusJitterBuffer;
 pub use mixer::{MultiStreamOpusMixer, SPEAKING_HOLD_TICKS, SPEAKING_RMS_THRESHOLD, frame_rms};
+pub use test_session::{AudioTestSession, play_speaker_test_chime};
 pub use voice_decode::{
     DecodedVoiceWav, MAX_VOICE_DURATION_SECS, MAX_VOICE_INPUT_BYTES, MAX_VOICE_WAV_BYTES,
     decode_voice_to_wav,

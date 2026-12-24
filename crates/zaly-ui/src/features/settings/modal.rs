@@ -1,16 +1,22 @@
 //! Settings view (`SettingsModalView`) hosting the 6 settings tabs inside the standalone Settings window.
 
+use std::sync::Arc;
+
 use gpui::Role;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, Context, Entity, FontWeight, Render, ScrollHandle, Subscription, Window, div, px,
+    AnyElement, Context, Entity, FontWeight, Render, RenderImage, ScrollHandle, Subscription,
+    Window, div, px,
 };
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_component::text::TextViewState;
 use zalo_domain::i18n::{Lang, t};
+use zalo_domain::model::call::VirtualBgPreset;
 use zalo_domain::model::settings::{ShellSettingsPatch, UpdatePhase};
-use zaly_state::{AppRegistry, SettingsTab, actions, runtime::SessionSnapshotGuard};
+use zaly_state::{
+    AppRegistry, SettingsTab, actions, media_cache::MediaCache, runtime::SessionSnapshotGuard,
+};
 
 use crate::design::icons::{IconKind, icon};
 use crate::design::primitives::otp_input::{OtpCodeEvent, OtpCodeState};
@@ -25,12 +31,12 @@ fn visible_tabs() -> [SettingsTab; 9] {
     [
         SettingsTab::General,
         SettingsTab::Appearance,
-        SettingsTab::Privacy,
         SettingsTab::Sound,
+        SettingsTab::Privacy,
         SettingsTab::CaptureOcr,
         SettingsTab::Hotkeys,
-        SettingsTab::Data,
         SettingsTab::QuickReply,
+        SettingsTab::Data,
         SettingsTab::System,
     ]
 }
@@ -54,7 +60,7 @@ pub(super) fn tab_label(tab: SettingsTab, lang: Lang) -> &'static str {
         SettingsTab::General => t(lang, "Chung", "General"),
         SettingsTab::Appearance => t(lang, "Giao diện", "Appearance"),
         SettingsTab::Privacy => t(lang, "Riêng tư", "Privacy"),
-        SettingsTab::Sound => t(lang, "Âm thanh", "Sound"),
+        SettingsTab::Sound => t(lang, "Âm thanh & Cuộc gọi", "Audio & Calls"),
         SettingsTab::CaptureOcr => t(lang, "Chụp ảnh & OCR", "Capture & OCR"),
         SettingsTab::Hotkeys => t(lang, "Phím tắt", "Hotkeys"),
         SettingsTab::Data => t(lang, "Dữ liệu", "Data"),
@@ -109,6 +115,10 @@ pub struct SettingsModalView {
     pub(super) changelog_open: bool,
     pub(super) changelog_state: Option<Entity<TextViewState>>,
     pub(super) changelog_scroll: ScrollHandle,
+    pub(super) audio_device_dropdown: Option<&'static str>,
+    pub(super) cam_preview_frame: Option<(u64, Arc<RenderImage>)>,
+    pub(super) vbg_preset_thumbs: Vec<(VirtualBgPreset, Arc<RenderImage>)>,
+    pub(super) sound_scroll_pending: bool,
     body_scroll: ScrollHandle,
     last_lang: Lang,
     pub(super) last_zoom_pct: u16,
@@ -184,6 +194,11 @@ impl SettingsModalView {
                 }
                 if !logged_in || app_locked {
                     this.editing_qr_idx = None;
+                    this.audio_device_dropdown = None;
+                    if let Some((_, old_img)) = this.cam_preview_frame.take() {
+                        MediaCache::enqueue_external_drops_on_app(cx, vec![old_img]);
+                    }
+                    actions::call_devices::stop_all_device_tests(cx);
                     if this.playing_file.is_some() {
                         actions::media::stop_sound_preview(cx);
                         this.playing_file = None;
@@ -335,6 +350,8 @@ impl SettingsModalView {
         } else if initial_tab == SettingsTab::Hotkeys {
             let combos = collect_all_configured_combos(&reg.settings.read(cx).shell_settings);
             actions::screenshot::probe_hotkeys_once(combos, cx);
+        } else if initial_tab == SettingsTab::Sound {
+            actions::call_devices::refresh_audio_video_devices(cx);
         }
 
         Self {
@@ -368,6 +385,10 @@ impl SettingsModalView {
             changelog_open: false,
             changelog_state: None,
             changelog_scroll: ScrollHandle::new(),
+            audio_device_dropdown: None,
+            cam_preview_frame: None,
+            vbg_preset_thumbs: Vec::new(),
+            sound_scroll_pending: initial_tab == SettingsTab::Sound,
             body_scroll: ScrollHandle::new(),
             last_lang: lang,
             last_zoom_pct: initial_zoom_pct,
@@ -389,9 +410,22 @@ impl SettingsModalView {
     }
 
     fn select_tab(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
-        if tab != SettingsTab::Sound && self.playing_file.is_some() {
-            actions::media::stop_sound_preview(cx);
-            self.playing_file = None;
+        if tab != SettingsTab::Sound {
+            self.audio_device_dropdown = None;
+            if let Some((_, old_img)) = self.cam_preview_frame.take() {
+                MediaCache::enqueue_external_drops_on_app(cx, vec![old_img]);
+            }
+            actions::call_devices::stop_all_device_tests(cx);
+            if self.playing_file.is_some() {
+                actions::media::stop_sound_preview(cx);
+                self.playing_file = None;
+            }
+        } else {
+            self.sound_scroll_pending = true;
+            AppRegistry::cloned(cx).settings.update(cx, |s, _| {
+                s.sound_scroll_pending = true;
+            });
+            actions::call_devices::refresh_audio_video_devices(cx);
         }
         if tab != SettingsTab::Hotkeys {
             self.recording_hotkey_id = None;

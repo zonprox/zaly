@@ -97,21 +97,28 @@ pub(super) fn render_doc_preview_body(props: DocBodyProps<'_>, cx: &App) -> AnyE
             })
         }
 
-        DocumentPreviewPhase::Error(err) => render_error_state(ErrorStateProps {
-            ico: IconKind::Info,
-            tint: pal.danger_fg,
-            heading: t(
+        DocumentPreviewPhase::Error(err) => {
+            let is_expired = matches!(err, domain::DocumentPreviewError::Expired);
+            render_error_state(ErrorStateProps {
+                ico: IconKind::Info,
+                tint: pal.danger_fg,
+                heading: t(
+                    lang,
+                    "Không thể xem trước tài liệu",
+                    "Unable to preview document",
+                ),
+                detail: err.localized(lang),
+                allow_retry: !is_expired,
+                has_download_or_open: if is_expired {
+                    props.is_local
+                } else {
+                    props.has_download_or_open
+                },
+                is_local: props.is_local,
                 lang,
-                "Không thể xem trước tài liệu",
-                "Unable to preview document",
-            ),
-            detail: err.localized(lang),
-            allow_retry: true,
-            has_download_or_open: props.has_download_or_open,
-            is_local: props.is_local,
-            lang,
-            pal,
-        }),
+                pal,
+            })
+        }
 
         DocumentPreviewPhase::Ready(doc) => match doc.as_ref() {
             CachedDocumentPreview::Pdf {

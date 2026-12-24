@@ -125,7 +125,7 @@ pub(crate) async fn enter_call(
 }
 
 fn start_media(host: Arc<dyn RtcHost>, mgr: Arc<GroupManager>, ring: GroupRing, generation: u64) {
-    let Some(cfg) = media_config(&ring, host.as_ref()) else {
+    let Some(cfg) = media_config(&ring, host.as_ref(), mgr.video_effects.clone()) else {
         glog(
             host.as_ref(),
             format!(
@@ -331,6 +331,7 @@ fn start_media(host: Arc<dyn RtcHost>, mgr: Arc<GroupManager>, ring: GroupRing, 
                         stop: call_stop,
                         cam_stop,
                         fps: 20,
+                        effects: mgr2.video_effects.clone(),
                     });
                 }
             }

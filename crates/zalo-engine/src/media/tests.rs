@@ -513,6 +513,63 @@ fn sanitize_download_name_preserves_real_extension_and_strips_bidi() {
     let clean_rlo = sanitize_download_name(rlo, "fallback.bin");
     assert!(!clean_rlo.contains('\u{202E}'));
     assert!(clean_rlo.ends_with(".exe"));
+
+    // Preserve brackets and multi-dot stems.
+    assert_eq!(
+        sanitize_download_name("[Invoice] report.v2.final.pdf", "/x.bin"),
+        "[Invoice] report.v2.final.pdf"
+    );
+    // Long multi-dot bracketed filename truncates only stem while keeping extension.
+    let long_bracketed = format!("[Invoice] {}.v2.final.pdf", "b".repeat(150));
+    let clean_long = sanitize_download_name(&long_bracketed, "/x.bin");
+    assert!(clean_long.starts_with("[Invoice] "));
+    assert!(clean_long.ends_with(".pdf"));
+    assert!(clean_long.chars().count() <= 120);
+
+    // Numeric date suffix falls back to URL extension when available.
+    assert_eq!(
+        sanitize_download_name("Report.2026.01", "/files/report.pdf"),
+        "Report.2026.01.pdf"
+    );
+
+    // Path traversal is blocked.
+    let trav = sanitize_download_name("../../secret.pdf", "");
+    assert!(!trav.contains(".."));
+    assert!(!trav.contains('/'));
+    assert!(!trav.contains('\\'));
+}
+
+#[test]
+fn download_http_404_and_410_map_to_localized_expiry_message() {
+    use super::download::map_http_download_error;
+    use zalo_domain::i18n::Lang;
+
+    let en_404 = map_http_download_error(
+        Lang::En,
+        reqwest::StatusCode::NOT_FOUND,
+        "media download failed",
+    );
+    let vi_404 = map_http_download_error(
+        Lang::Vi,
+        reqwest::StatusCode::NOT_FOUND,
+        "media download failed",
+    );
+    let en_410 =
+        map_http_download_error(Lang::En, reqwest::StatusCode::GONE, "image download failed");
+    let vi_410 =
+        map_http_download_error(Lang::Vi, reqwest::StatusCode::GONE, "image download failed");
+    assert!(en_404.contains("HTTP 404/410"));
+    assert!(vi_404.contains("HTTP 404/410"));
+    assert_eq!(en_404, en_410);
+    assert_eq!(vi_404, vi_410);
+    assert_ne!(en_404, vi_404);
+
+    let err_500 = map_http_download_error(
+        Lang::En,
+        reqwest::StatusCode::INTERNAL_SERVER_ERROR,
+        "media download failed",
+    );
+    assert!(err_500.starts_with("media download failed: HTTP 500"));
 }
 
 #[test]

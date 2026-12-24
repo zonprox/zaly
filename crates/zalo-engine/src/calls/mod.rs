@@ -1,9 +1,13 @@
 //! Typed 1-on-1 & group VoIP call control service backed by `zalo_rtc`.
 
+mod preview;
+
 use std::sync::Arc;
 
 use zalo_domain::model::call::{AudioDeviceLists, IncomingCallInfo, LiveFrame, VideoDeviceInfo};
 use zalo_rtc::RtcHost;
+
+pub(crate) use preview::CameraPreviewHandle;
 
 use crate::context::{EngineContext, GuardedRtcHost};
 use crate::social::groups::group_info;

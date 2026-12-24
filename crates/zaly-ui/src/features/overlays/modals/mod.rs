@@ -97,6 +97,9 @@ pub struct GlobalModalsView {
     pub(super) hide_use_pin: bool,
     pub(super) hide_pin_err: String,
     pub(super) hide_last_tid: String,
+    pub(super) leave_silent: bool,
+    pub(super) leave_delete_chat: bool,
+    pub(super) leave_last_tid: String,
     pub(super) rem_edit_input: Entity<InputState>,
     pub(super) rem_editing: bool,
     pub(super) rem_delay_mins: i64,
@@ -153,6 +156,9 @@ impl GlobalModalsView {
         self.hide_use_pin = true;
         self.hide_pin_err.clear();
         self.hide_last_tid.clear();
+        self.leave_silent = false;
+        self.leave_delete_chat = true;
+        self.leave_last_tid.clear();
         self.rem_editing = false;
         self.rem_delay_mins = 60;
         self.rem_last_id.clear();
@@ -320,6 +326,16 @@ impl GlobalModalsView {
                 if clear_hide_pin {
                     this.hide_last_tid.clear();
                     this.hide_pin_err.clear();
+                }
+
+                let is_leave_confirm = matches!(
+                    modal,
+                    Some(ActiveModal::ConfirmThreadAction { kind, .. }) if kind == "leave"
+                );
+                if !is_leave_confirm {
+                    this.leave_silent = false;
+                    this.leave_delete_chat = true;
+                    this.leave_last_tid.clear();
                 }
 
                 let is_rem_detail = matches!(modal, Some(ActiveModal::ReminderDetail(_)));
@@ -508,6 +524,9 @@ impl GlobalModalsView {
             hide_use_pin: true,
             hide_pin_err: String::new(),
             hide_last_tid: String::new(),
+            leave_silent: false,
+            leave_delete_chat: true,
+            leave_last_tid: String::new(),
             rem_edit_input,
             rem_editing: false,
             rem_delay_mins: 60,
@@ -573,7 +592,7 @@ impl Render for GlobalModalsView {
                 Some(self.render_hide_conv_modal(tid, name, lang, pal, window, cx))
             }
             ActiveModal::ConfirmThreadAction { tid, kind, label } => {
-                Some(self.render_confirm_thread_modal(tid, kind, label, lang, pal))
+                Some(self.render_confirm_thread_modal(tid, kind, label, lang, pal, cx))
             }
             ActiveModal::AddToGroup(uid) => {
                 Some(self.render_add_to_group_modal(uid, lang, pal, cx))

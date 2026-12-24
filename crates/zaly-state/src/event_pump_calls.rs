@@ -5,7 +5,7 @@ use std::sync::Arc;
 use gpui::App;
 use zalo_domain::events::SystemEvent;
 use zalo_domain::model as domain;
-use zalo_domain::model::call::{CallState, GroupCallState};
+use zalo_domain::model::call::{AudioTestPhase, CallState, GroupCallState};
 use zalo_domain::ports::platform::SoundPort;
 use zalo_engine::messaging::preview_text_of;
 
@@ -349,6 +349,53 @@ pub(crate) fn handle_group_call_snapshot(
         cx.notify();
     });
     emit_call_windows(reg, cx);
+}
+
+pub(crate) fn handle_audio_test_level(reg: &AppRegistry, session_id: u64, rms: f32, cx: &mut App) {
+    reg.settings.update(cx, |s, cx| {
+        if (s.audio_test_session_id == 0 || s.audio_test_session_id == session_id)
+            && s.audio_test_phase != AudioTestPhase::Idle
+        {
+            s.audio_test_level = rms.clamp(0.0, 1.0);
+            cx.notify();
+        }
+    });
+}
+
+pub(crate) fn handle_audio_test_state(
+    reg: &AppRegistry,
+    session_id: u64,
+    phase: AudioTestPhase,
+    cx: &mut App,
+) {
+    reg.settings.update(cx, |s, cx| {
+        s.audio_test_session_id = session_id;
+        s.audio_test_phase = phase;
+        if phase == AudioTestPhase::RecordedReady {
+            s.audio_record_ready = true;
+        }
+        if phase == AudioTestPhase::Idle {
+            s.audio_test_level = 0.0;
+        }
+        cx.notify();
+    });
+}
+
+pub(crate) fn handle_camera_preview_frame(
+    reg: &AppRegistry,
+    seq: u64,
+    width: u32,
+    height: u32,
+    cx: &mut App,
+) {
+    reg.settings.update(cx, |s, cx| {
+        if s.cam_preview_active {
+            s.cam_preview_seq = seq;
+            s.cam_preview_width = width;
+            s.cam_preview_height = height;
+            cx.notify();
+        }
+    });
 }
 
 pub(crate) fn handle_system_event(reg: &AppRegistry, ev: SystemEvent, cx: &mut App) {

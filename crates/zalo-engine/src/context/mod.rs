@@ -19,6 +19,7 @@ use tokio::sync::{mpsc, watch};
 use zalo_domain::config::{ZaloCoreConfig, ZalyAppConfig};
 use zalo_domain::events::DomainEvent;
 use zalo_domain::i18n::Lang;
+use zalo_domain::model::call::VideoEffectsConfig;
 use zalo_domain::model::settings::AntiRecallPolicy;
 use zalo_domain::ports::platform::{DiskSpacePort, DiskSpaceStats};
 use zalo_protocol::auth::qr::HttpClient;
@@ -152,6 +153,14 @@ pub struct EngineContext {
     pub(crate) http_pool: Arc<MediaHttpPool>,
     pub(crate) clock_offset_ms: Arc<AtomicI64>,
     pub(crate) auto_delete_ttls: Arc<Mutex<HashMap<String, i64>>>,
+    pub(crate) call_noise_suppression: Arc<AtomicBool>,
+    pub(crate) call_video_effects: Arc<Mutex<VideoEffectsConfig>>,
+    pub(crate) audio_test:
+        Arc<Mutex<Option<Arc<zalo_media::audio::test_session::AudioTestSession>>>>,
+    pub(crate) audio_test_seq: Arc<AtomicU64>,
+    pub(crate) cam_preview: Arc<Mutex<Option<crate::calls::CameraPreviewHandle>>>,
+    pub(crate) cam_preview_seq: Arc<AtomicU64>,
+    pub(crate) cam_preview_lifecycle: Arc<Mutex<()>>,
 }
 
 impl EngineContext {
@@ -222,6 +231,7 @@ impl EngineContext {
                 .unwrap_or(Lang::Vi);
         let frames = Arc::new(FrameHub::new());
         let (live_gen_tx, _) = watch::channel(0u64);
+        let initial_noise_suppression = app_config.call_noise_suppression_override.unwrap_or(true);
         Ok(Self {
             data_dir,
             db,
@@ -283,6 +293,13 @@ impl EngineContext {
             http_pool: Arc::new(MediaHttpPool::new()),
             clock_offset_ms: Arc::new(AtomicI64::new(0)),
             auto_delete_ttls: Arc::new(Mutex::new(HashMap::new())),
+            call_noise_suppression: Arc::new(AtomicBool::new(initial_noise_suppression)),
+            call_video_effects: Arc::new(Mutex::new(VideoEffectsConfig::default())),
+            audio_test: Arc::new(Mutex::new(None)),
+            audio_test_seq: Arc::new(AtomicU64::new(0)),
+            cam_preview: Arc::new(Mutex::new(None)),
+            cam_preview_seq: Arc::new(AtomicU64::new(0)),
+            cam_preview_lifecycle: Arc::new(Mutex::new(())),
         })
     }
 
@@ -410,7 +427,19 @@ impl EngineContext {
     }
 
     pub fn is_group(&self, tid: &str) -> bool {
-        self.db.group_ids().contains(tid)
+        let tid = tid.trim();
+        if tid.is_empty() || tid == "0" {
+            return false;
+        }
+        if self.db.is_conversation_group(tid) {
+            return true;
+        }
+        let g_pref = format!("g{tid}");
+        self.msg_caches
+            .aux_thread_cache
+            .lock()
+            .ok()
+            .is_some_and(|aux| aux.pin_ids.iter().any(|p| p == &g_pref))
     }
 
     /// Update estimated `server_ts_ms - local_ts_ms` clock skew from an authoritative server timestamp.
@@ -646,8 +675,44 @@ impl EngineContext {
             let host: Arc<dyn RtcHost> = Arc::new(self.clone());
             zalo_rtc::one_to_one::decline(&host, &self.call, inc.call_id);
         }
+        self.stop_device_tests();
+        if let Ok(mut g) = self.call_video_effects.lock() {
+            *g = VideoEffectsConfig::default();
+        }
+        self.call_noise_suppression.store(
+            self.app_config
+                .call_noise_suppression_override
+                .unwrap_or(true),
+            Ordering::Relaxed,
+        );
         self.reset_account_caches();
         Ok(())
+    }
+
+    /// Stop any active pre-call audio test session or settings camera preview.
+    pub fn stop_device_tests(&self) {
+        if let Ok(mut slot) = self.audio_test.lock()
+            && let Some(sess) = slot.take()
+        {
+            drop(slot);
+            sess.stop();
+        }
+        let _lifecycle = self
+            .cam_preview_lifecycle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        self.stop_camera_preview_inner();
+    }
+
+    pub(crate) fn stop_camera_preview_inner(&self) {
+        self.cam_preview_seq.fetch_add(1, Ordering::SeqCst);
+        if let Ok(mut slot) = self.cam_preview.lock()
+            && let Some(handle) = slot.take()
+        {
+            drop(slot);
+            handle.stop_and_join();
+        }
+        self.frames.clear("settings-cam-preview");
     }
 
     pub fn session_path(&self) -> PathBuf {

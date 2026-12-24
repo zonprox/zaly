@@ -1,7 +1,6 @@
 //! 1-on-1 (`AudioEngine`) and group (`GroupAudioEngine`) 16 kHz mono Opus audio engines
 //! with hot-swappable devices and optional PipeWire acoustic echo cancellation.
 
-use std::collections::BTreeMap;
 use std::process::Child;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel};
@@ -9,11 +8,13 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::codec::{OpusDecoder, OpusEncoder};
+use super::codec::OpusEncoder;
+use super::denoise::AudioDenoiser;
 use super::devices::{
     EchoCancel, PlatformCapture, PlatformPlayback, effective_devices, kill_and_reap,
     normalize_pulse_device,
 };
+use super::jitter::AdaptiveOpusJitterBuffer;
 use super::mixer::{MultiStreamOpusMixer, SPEAKING_HOLD_TICKS, SPEAKING_RMS_THRESHOLD, frame_rms};
 use super::{AudioError, FRAME_SAMPLES};
 
@@ -26,7 +27,8 @@ struct AudioControl {
     pref_input: Arc<Mutex<String>>,
     pref_output: Arc<Mutex<String>>,
     ec: Arc<Mutex<Option<EchoCancel>>>,
-    noise_suppression: bool,
+    noise_suppression: Arc<AtomicBool>,
+    ns_override: Option<bool>,
     cap_reload: Arc<AtomicBool>,
     play_reload: Arc<AtomicBool>,
     capture: Arc<Mutex<Option<Child>>>,
@@ -34,15 +36,16 @@ struct AudioControl {
 }
 
 impl AudioControl {
-    fn new(input: &str, output: &str) -> Self {
+    fn new(input: &str, output: &str, requested_ns: bool) -> Self {
         let pref_input = normalize_pulse_device(input);
         let pref_output = normalize_pulse_device(output);
-        let noise_suppression =
-            zalo_domain::config::ZalyAppConfig::from_env().call_noise_suppression;
+        let ns_override =
+            zalo_domain::config::ZalyAppConfig::from_env().call_noise_suppression_override;
+        let effective_ns = ns_override.unwrap_or(requested_ns);
         let ec = Arc::new(Mutex::new(EchoCancel::start(
             &pref_input,
             &pref_output,
-            noise_suppression,
+            effective_ns,
         )));
         let (eff_input, eff_output) = effective_devices(
             &ec.lock().unwrap_or_else(|e| e.into_inner()),
@@ -58,11 +61,25 @@ impl AudioControl {
             pref_input: Arc::new(Mutex::new(pref_input)),
             pref_output: Arc::new(Mutex::new(pref_output)),
             ec,
-            noise_suppression,
+            noise_suppression: Arc::new(AtomicBool::new(effective_ns)),
+            ns_override,
             cap_reload: Arc::new(AtomicBool::new(false)),
             play_reload: Arc::new(AtomicBool::new(false)),
             capture: Arc::new(Mutex::new(None)),
             playback: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    fn set_noise_suppression(&self, requested: bool) {
+        let eff = self.ns_override.unwrap_or(requested);
+        let prev = self.noise_suppression.swap(eff, Ordering::Relaxed);
+        if prev != eff {
+            // DSP denoiser picks up the atomic immediately; on Linux, refresh PipeWire AEC node
+            // only if an EC graph is currently active.
+            let has_ec = self.ec.lock().map(|g| g.is_some()).unwrap_or(false);
+            if has_ec {
+                self.reconfigure_echo_cancel();
+            }
         }
     }
 
@@ -77,7 +94,8 @@ impl AudioControl {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
-        let new_ec = EchoCancel::start(&mic, &speaker, self.noise_suppression);
+        let eff_ns = self.noise_suppression.load(Ordering::Relaxed);
+        let new_ec = EchoCancel::start(&mic, &speaker, eff_ns);
         let (eff_in, eff_out) = effective_devices(&new_ec, &mic, &speaker);
         *self.ec.lock().unwrap_or_else(|e| e.into_inner()) = new_ec;
         *self.input_dev.lock().unwrap_or_else(|e| e.into_inner()) = eff_in;
@@ -130,13 +148,22 @@ pub struct AudioEngine {
 
 impl AudioEngine {
     pub fn start(input: &str, output: &str) -> Result<Self, AudioError> {
+        Self::start_with_noise_suppression(input, output, true)
+    }
+
+    pub fn start_with_noise_suppression(
+        input: &str,
+        output: &str,
+        noise_suppression: bool,
+    ) -> Result<Self, AudioError> {
         let (tx, rx) = sync_channel::<Vec<u8>>(2);
         let (ptx, prx) = sync_channel::<(u64, Vec<u8>)>(64);
-        let ctrl = AudioControl::new(input, output);
+        let ctrl = AudioControl::new(input, output, noise_suppression);
 
         spawn_1v1_capture(CaptureParams {
             stop: ctrl.stop.clone(),
             muted: ctrl.muted.clone(),
+            noise_suppression: ctrl.noise_suppression.clone(),
             store: ctrl.capture.clone(),
             input_dev: ctrl.input_dev.clone(),
             cap_reload: ctrl.cap_reload.clone(),
@@ -165,6 +192,10 @@ impl AudioEngine {
 
     pub fn set_speaker_off(&self, on: bool) {
         self.ctrl.speaker_off.store(on, Ordering::Relaxed);
+    }
+
+    pub fn set_noise_suppression(&self, on: bool) {
+        self.ctrl.set_noise_suppression(on);
     }
 
     pub fn set_input_device(&self, input: &str) {
@@ -197,6 +228,7 @@ impl Drop for AudioEngine {
 struct CaptureParams {
     stop: Arc<AtomicBool>,
     muted: Arc<AtomicBool>,
+    noise_suppression: Arc<AtomicBool>,
     store: Arc<Mutex<Option<Child>>>,
     input_dev: Arc<Mutex<String>>,
     cap_reload: Arc<AtomicBool>,
@@ -218,6 +250,7 @@ fn spawn_1v1_capture(params: CaptureParams) {
             Ok(e) => e,
             Err(_) => return,
         };
+        let mut denoiser = AudioDenoiser::new(params.noise_suppression.clone());
         let silence = [0i16; FRAME_SAMPLES];
 
         while !params.stop.load(Ordering::Relaxed) {
@@ -233,10 +266,11 @@ fn spawn_1v1_capture(params: CaptureParams) {
             };
 
             let mut closed = false;
-            while let Some(pcm) = cap.recv_pcm_frame(&params.stop, &params.cap_reload) {
+            while let Some(mut pcm) = cap.recv_pcm_frame(&params.stop, &params.cap_reload) {
                 let pkt_res = if params.muted.load(Ordering::Relaxed) {
                     enc.encode(&silence)
                 } else {
+                    denoiser.process_frame(&mut pcm);
                     enc.encode(&pcm)
                 };
                 if let Ok(pkt) = pkt_res
@@ -259,8 +293,8 @@ fn spawn_1v1_capture(params: CaptureParams) {
 
 fn spawn_1v1_playback(params: PlaybackParams) {
     thread::spawn(move || {
-        let mut dec = match OpusDecoder::new() {
-            Ok(d) => d,
+        let mut jitter = match AdaptiveOpusJitterBuffer::new(false) {
+            Ok(j) => j,
             Err(_) => return,
         };
         let initial = params
@@ -270,11 +304,6 @@ fn spawn_1v1_playback(params: PlaybackParams) {
             .clone();
         let mut sink_opt = PlatformPlayback::open(&initial, false, &params.store);
 
-        let mut buf: BTreeMap<u64, Vec<u8>> = BTreeMap::new();
-        let mut next_seq: Option<u64> = None;
-        let mut first_at: Option<Instant> = None;
-        let mut underruns: u8 = 0;
-        let mut pcm = [0i16; FRAME_SAMPLES];
         let tick = Duration::from_millis(20);
         let mut next_tick = Instant::now() + tick;
         let mut retry_backoff_ticks: u16 = 5; // 100ms -> 250ms -> 500ms -> 1000ms
@@ -306,44 +335,13 @@ fn spawn_1v1_playback(params: PlaybackParams) {
             }
 
             while let Ok((seq, pkt)) = params.prx.try_recv() {
-                if next_seq.is_some_and(|n| seq < n) {
-                    continue;
-                }
-                if buf.len() > 100
-                    && let Some(k) = buf.keys().next().copied()
-                {
-                    buf.remove(&k);
-                }
-                buf.insert(seq, pkt);
-                if first_at.is_none() {
-                    first_at = Some(Instant::now());
-                }
+                let _ = jitter.push_packet(seq, &pkt);
             }
 
-            if next_seq.is_none() && !buf.is_empty() {
-                let ready = buf.len() >= 2
-                    || first_at
-                        .map(|t| t.elapsed() >= Duration::from_millis(80))
-                        .unwrap_or(false);
-                if ready {
-                    next_seq = buf.keys().next().copied();
-                    underruns = 0;
-                }
-            }
-
-            let frame = pop_1v1_frame(
-                &mut dec,
-                &mut buf,
-                &mut next_seq,
-                &mut first_at,
-                &mut underruns,
-                &mut pcm,
-            );
-
-            if let Some(frame) = frame
+            if let Some(frame) = jitter.pop_frame()
                 && !params.speaker_off.load(Ordering::Relaxed)
                 && let Some(sink) = sink_opt.as_mut()
-                && !sink.write_pcm_16k(&frame)
+                && !sink.write_pcm_16k(&frame.pcm)
             {
                 drop(sink_opt.take());
                 sink_retry_ticks = retry_backoff_ticks;
@@ -362,70 +360,6 @@ fn spawn_1v1_playback(params: PlaybackParams) {
     });
 }
 
-fn pop_1v1_frame(
-    dec: &mut OpusDecoder,
-    buf: &mut BTreeMap<u64, Vec<u8>>,
-    next_seq: &mut Option<u64>,
-    first_at: &mut Option<Instant>,
-    underruns: &mut u8,
-    pcm: &mut [i16; FRAME_SAMPLES],
-) -> Option<Vec<i16>> {
-    let seq = (*next_seq)?;
-    if let Some(pkt) = buf.remove(&seq) {
-        *underruns = 0;
-        let out = dec
-            .decode(&pkt, pcm, false)
-            .ok()
-            .filter(|&n| n > 0)
-            .map(|n| pcm[..n].to_vec());
-        *next_seq = Some(seq + 1);
-        return out;
-    }
-    let next_key = buf.range((seq + 1)..).next().map(|(k, _)| *k);
-    match next_key {
-        Some(k) if k.saturating_sub(seq) <= 5 => {
-            let mut out = None;
-            if k == seq + 1
-                && let Some(pkt) = buf.get(&k)
-                && let Ok(n) = dec.decode(pkt, pcm, true)
-                && n > 0
-            {
-                out = Some(pcm[..n].to_vec());
-            }
-            if out.is_none()
-                && let Ok(n) = dec.decode(&[], pcm, false)
-                && n > 0
-            {
-                out = Some(pcm[..n].to_vec());
-            }
-            *underruns = underruns.saturating_add(1);
-            *next_seq = Some(seq + 1);
-            out
-        }
-        Some(k) => {
-            *next_seq = Some(k);
-            None
-        }
-        None => {
-            if *underruns < 5 {
-                let out = dec
-                    .decode(&[], pcm, false)
-                    .ok()
-                    .filter(|&n| n > 0)
-                    .map(|n| pcm[..n].to_vec());
-                *underruns = underruns.saturating_add(1);
-                *next_seq = Some(seq + 1);
-                out
-            } else {
-                *next_seq = None;
-                *first_at = None;
-                *underruns = 0;
-                None
-            }
-        }
-    }
-}
-
 /// Group call audio engine: 20 ms Opus mic capture + multi-SSRC decode/mix + active speaker reporting.
 pub struct GroupAudioEngine {
     captured: Option<Receiver<Vec<u8>>>,
@@ -440,6 +374,7 @@ struct GroupCaptureParams {
     local_ssrc: u32,
     stop: Arc<AtomicBool>,
     muted: Arc<AtomicBool>,
+    noise_suppression: Arc<AtomicBool>,
     store: Arc<Mutex<Option<Child>>>,
     input_dev: Arc<Mutex<String>>,
     cap_reload: Arc<AtomicBool>,
@@ -460,16 +395,26 @@ struct GroupPlaybackParams {
 
 impl GroupAudioEngine {
     pub fn start(local_ssrc: u32, input: &str, output: &str) -> Result<Self, AudioError> {
+        Self::start_with_noise_suppression(local_ssrc, input, output, true)
+    }
+
+    pub fn start_with_noise_suppression(
+        local_ssrc: u32,
+        input: &str,
+        output: &str,
+        noise_suppression: bool,
+    ) -> Result<Self, AudioError> {
         let (tx, rx) = sync_channel::<Vec<u8>>(4);
         let (ptx, prx) = sync_channel::<(u32, u64, Vec<u8>)>(64);
         let (stx, srx) = sync_channel::<(u32, bool)>(64);
         let (ltx, lrx) = sync_channel::<f32>(8);
-        let ctrl = AudioControl::new(input, output);
+        let ctrl = AudioControl::new(input, output, noise_suppression);
 
         spawn_group_capture(GroupCaptureParams {
             local_ssrc,
             stop: ctrl.stop.clone(),
             muted: ctrl.muted.clone(),
+            noise_suppression: ctrl.noise_suppression.clone(),
             store: ctrl.capture.clone(),
             input_dev: ctrl.input_dev.clone(),
             cap_reload: ctrl.cap_reload.clone(),
@@ -503,6 +448,10 @@ impl GroupAudioEngine {
 
     pub fn set_speaker_off(&self, on: bool) {
         self.ctrl.speaker_off.store(on, Ordering::Relaxed);
+    }
+
+    pub fn set_noise_suppression(&self, on: bool) {
+        self.ctrl.set_noise_suppression(on);
     }
 
     pub fn set_input_device(&self, input: &str) {
@@ -546,6 +495,7 @@ fn spawn_group_capture(params: GroupCaptureParams) {
             Ok(e) => e,
             Err(_) => return,
         };
+        let mut denoiser = AudioDenoiser::new(params.noise_suppression.clone());
         let silence = [0i16; FRAME_SAMPLES];
         let mut local_hold: u8 = 0;
         let mut local_was_speaking = false;
@@ -564,12 +514,13 @@ fn spawn_group_capture(params: GroupCaptureParams) {
             };
 
             let mut closed = false;
-            while let Some(pcm) = cap.recv_pcm_frame(&params.stop, &params.cap_reload) {
+            while let Some(mut pcm) = cap.recv_pcm_frame(&params.stop, &params.cap_reload) {
                 let is_muted = params.muted.load(Ordering::Relaxed);
                 let pkt_res = if is_muted {
                     local_hold = 0;
                     enc.encode(&silence)
                 } else {
+                    denoiser.process_frame(&mut pcm);
                     if frame_rms(&pcm) >= SPEAKING_RMS_THRESHOLD {
                         local_hold = SPEAKING_HOLD_TICKS;
                     } else {

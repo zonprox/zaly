@@ -104,6 +104,7 @@ impl EngineContext {
         self.presence_caches.clear();
         self.image_fetch_cache.clear();
         self.sticker_caches.clear();
+        self.stop_device_tests();
         self.frames.clear_prefix("");
     }
 

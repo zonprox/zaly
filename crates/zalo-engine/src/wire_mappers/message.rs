@@ -147,9 +147,9 @@ fn decode_file_attachment(kind: &str, c: &Value, text: &str) -> Attachment {
     };
     let title = str_of(c, "title");
     let href = sanitize_wire_http_url(&str_of(c, "href"));
-    let title = if title.is_empty() || title.starts_with('[') {
+    let title = if super::message_content::is_placeholder_file_label(&title) {
         let from_text = text.trim();
-        let from_text = if from_text.starts_with('[') {
+        let from_text = if super::message_content::is_placeholder_file_label(from_text) {
             ""
         } else {
             from_text

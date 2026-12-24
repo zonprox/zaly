@@ -376,6 +376,14 @@ impl ConversationRepository for Db {
         Db::server_muted_ids(self)
     }
 
+    fn is_conversation_group(&self, id: &str) -> bool {
+        Db::is_conversation_group(self, id)
+    }
+
+    fn remove_group_id(&self, id: &str) {
+        Db::remove_group_id(self, id);
+    }
+
     fn set_conversation_pin(&self, id: &str, pin: Option<&str>) {
         Db::set_conversation_pin(self, id, pin);
     }

@@ -48,4 +48,8 @@ impl PlatformPlayback {
     pub(crate) fn write_silence_frame(&mut self) -> bool {
         self.0.is_alive()
     }
+
+    pub(crate) fn finish_and_drain(self, max_wait: std::time::Duration) {
+        self.0.wait_drain(max_wait);
+    }
 }

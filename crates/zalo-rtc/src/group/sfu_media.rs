@@ -7,6 +7,7 @@ use std::thread::JoinHandle;
 
 use tokio::sync::mpsc;
 use zalo_domain::config::ZaloCoreConfig;
+use zalo_domain::model::call::VideoEffectsConfig;
 use zalo_media::audio::GroupAudioEngine;
 use zalo_protocol::voip::relay::RelayClient;
 use zalo_protocol::voip::srtp::SESSION_KEY_LEN;
@@ -60,6 +61,8 @@ pub struct GroupMediaConfig {
     pub peers: Vec<u32>,
     pub data_dir: Option<std::path::PathBuf>,
     pub core_config: ZaloCoreConfig,
+    pub noise_suppression: bool,
+    pub video_effects: Arc<Mutex<VideoEffectsConfig>>,
 }
 
 /// Multi-SSRC ZRTC media runner for group calls.
@@ -71,6 +74,7 @@ pub struct GroupMediaRunner {
     transport: Arc<MediaTransport>,
     video_out: std::sync::mpsc::SyncSender<(Vec<u8>, bool, Option<u64>)>,
     audio: Arc<Mutex<Option<GroupAudioEngine>>>,
+    video_effects: Arc<Mutex<VideoEffectsConfig>>,
     members: Arc<Mutex<Vec<u32>>>,
     own_uid: u32,
     is_callee: bool,
@@ -191,11 +195,21 @@ impl GroupMediaRunner {
             .map_err(|e| format!("group SRTP inbound key: {e}"))?;
 
         let (mic_dev, speaker_dev) = preferred_audio(cfg.data_dir.as_deref());
-        let mut audio = match GroupAudioEngine::start(cfg.own_short, &mic_dev, &speaker_dev) {
+        let mut audio = match GroupAudioEngine::start_with_noise_suppression(
+            cfg.own_short,
+            &mic_dev,
+            &speaker_dev,
+            cfg.noise_suppression,
+        ) {
             Ok(a) => a,
             Err(_) if mic_dev != "default" || speaker_dev != "default" => {
-                GroupAudioEngine::start(cfg.own_short, "default", "default")
-                    .map_err(|e| format!("group audio engine: {e}"))?
+                GroupAudioEngine::start_with_noise_suppression(
+                    cfg.own_short,
+                    "default",
+                    "default",
+                    cfg.noise_suppression,
+                )
+                .map_err(|e| format!("group audio engine: {e}"))?
             }
             Err(e) => return Err(format!("group audio engine: {e}")),
         };
@@ -253,6 +267,7 @@ impl GroupMediaRunner {
             transport,
             video_out,
             audio,
+            video_effects: cfg.video_effects,
             members,
             own_uid: cfg.own_short,
             is_callee,
@@ -322,6 +337,20 @@ impl GroupMediaRunner {
                 "speaker" => audio.set_output_device(id),
                 _ => {}
             }
+        }
+    }
+
+    pub fn set_noise_suppression(&self, on: bool) {
+        if let Ok(guard) = self.audio.lock()
+            && let Some(audio) = guard.as_ref()
+        {
+            audio.set_noise_suppression(on);
+        }
+    }
+
+    pub fn set_video_effects(&self, effects: VideoEffectsConfig) {
+        if let Ok(mut guard) = self.video_effects.lock() {
+            *guard = effects;
         }
     }
 

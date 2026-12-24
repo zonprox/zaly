@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use gpui::EventEmitter;
 use zalo_domain::i18n::Lang;
+use zalo_domain::model::call::AudioTestPhase;
 use zalo_domain::model::capture::{HotkeyAvailability, OcrLanguagePack, OcrPackStatus};
 use zalo_domain::model::settings::{DisplayInfo, ShellSettings, ShellSettingsPatch, UpdateState};
 
@@ -33,6 +34,27 @@ pub struct SettingsStore {
     pub ocr_overlay_text: String,
     pub ocr_overlay_engine: String,
     pub ocr_overlay_error: String,
+    /// Pre-call audio & camera testing reactive state.
+    pub audio_test_phase: AudioTestPhase,
+    pub audio_test_level: f32,
+    pub audio_record_ready: bool,
+    pub audio_test_session_id: u64,
+    pub audio_loopback_ns: bool,
+    pub cam_preview_active: bool,
+    pub cam_preview_seq: u64,
+    pub cam_preview_width: u32,
+    pub cam_preview_height: u32,
+    pub vbg_model_installed: bool,
+    pub vbg_model_downloading: bool,
+    pub vbg_model_progress: u8,
+    pub vbg_model_error: String,
+    pub audio_devices_loading: bool,
+    pub devices_loaded: bool,
+    pub devices_req_seq: u64,
+    pub audio_input_devices: Vec<(String, String)>,
+    pub audio_output_devices: Vec<(String, String)>,
+    pub video_devices: Vec<(String, String, bool)>,
+    pub sound_scroll_pending: bool,
 }
 
 impl EventEmitter<AppEvent> for SettingsStore {}
@@ -40,6 +62,7 @@ impl EventEmitter<AppEvent> for SettingsStore {}
 impl SettingsStore {
     pub fn new(shell_settings: ShellSettings, update_state: UpdateState) -> Self {
         let quick_react_code = resolve_quick_react_code(&shell_settings);
+        let audio_loopback_ns = shell_settings.call_noise_suppression;
         Self {
             shell_settings,
             update_state,
@@ -57,7 +80,39 @@ impl SettingsStore {
             ocr_overlay_text: String::new(),
             ocr_overlay_engine: String::new(),
             ocr_overlay_error: String::new(),
+            audio_test_phase: AudioTestPhase::Idle,
+            audio_test_level: 0.0,
+            audio_record_ready: false,
+            audio_test_session_id: 0,
+            audio_loopback_ns,
+            cam_preview_active: false,
+            cam_preview_seq: 0,
+            cam_preview_width: 0,
+            cam_preview_height: 0,
+            vbg_model_installed: false,
+            vbg_model_downloading: false,
+            vbg_model_progress: 0,
+            vbg_model_error: String::new(),
+            audio_devices_loading: false,
+            devices_loaded: false,
+            devices_req_seq: 0,
+            audio_input_devices: Vec::new(),
+            audio_output_devices: Vec::new(),
+            video_devices: Vec::new(),
+            sound_scroll_pending: false,
         }
+    }
+
+    /// Reset transient audio/camera test & preview flags when tearing down device tests.
+    pub fn reset_device_tests(&mut self) {
+        self.audio_test_phase = AudioTestPhase::Idle;
+        self.audio_test_level = 0.0;
+        self.audio_record_ready = false;
+        self.cam_preview_active = false;
+        self.cam_preview_seq = 0;
+        self.cam_preview_width = 0;
+        self.cam_preview_height = 0;
+        self.vbg_model_error.clear();
     }
 
     /// Resolve whether the active UI theme is dark, honoring `"system"` via `system_is_dark`.

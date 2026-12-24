@@ -425,6 +425,50 @@ pub fn parse_hex_hsla(raw: &str, pal: Palette) -> Hsla {
         .unwrap_or(pal.accent)
 }
 
+/// Truncate a filename in the middle while preserving the trailing extension (e.g. `.pdf`, `.xlsx`).
+pub fn format_middle_truncated_filename(name: &str, max_chars: usize) -> String {
+    let trimmed = name.trim();
+    let total = trimmed.chars().count();
+    if total <= max_chars || max_chars < 6 {
+        return trimmed.to_string();
+    }
+    let ext_split = trimmed.rsplit_once('.').and_then(|(stem, ext)| {
+        let ext_chars = ext.chars().count();
+        if !stem.is_empty()
+            && !ext.is_empty()
+            && ext_chars <= 10
+            && ext.chars().all(|c| c.is_ascii_alphanumeric())
+        {
+            Some((stem, ext, ext_chars))
+        } else {
+            None
+        }
+    });
+
+    if let Some((stem, ext, ext_chars)) = ext_split {
+        let suffix_with_dot_chars = ext_chars + 1;
+        if max_chars > suffix_with_dot_chars + 4 {
+            let budget = max_chars - suffix_with_dot_chars - 1; // 1 for '…'
+            let stem_chars: Vec<char> = stem.chars().collect();
+            let tail_keep = (budget / 3).clamp(2, 6).min(stem_chars.len());
+            let head_keep = budget.saturating_sub(tail_keep).max(2);
+            if head_keep + tail_keep < stem_chars.len() {
+                let head: String = stem_chars[..head_keep].iter().collect();
+                let tail: String = stem_chars[stem_chars.len() - tail_keep..].iter().collect();
+                return format!("{head}…{tail}.{ext}");
+            }
+        }
+    }
+
+    let chars: Vec<char> = trimmed.chars().collect();
+    let budget = max_chars - 1;
+    let head_keep = (budget * 2) / 3;
+    let tail_keep = budget.saturating_sub(head_keep);
+    let head: String = chars[..head_keep].iter().collect();
+    let tail: String = chars[chars.len() - tail_keep..].iter().collect();
+    format!("{head}…{tail}")
+}
+
 #[cfg(test)]
 mod tests {
     use zalo_content::text::links::{TextLinkPart, split_urls};
@@ -542,5 +586,23 @@ mod tests {
         assert!(!looks_unresolved_uid_name("Nguyễn An", uid));
         assert!(!looks_unresolved_uid_name("A", uid));
         assert!(!looks_unresolved_uid_name("Bình 99", uid));
+    }
+
+    #[test]
+    fn format_middle_truncated_filename_preserves_extension_and_utf8() {
+        assert_eq!(
+            format_middle_truncated_filename("short.pdf", 32),
+            "short.pdf"
+        );
+        let long = "[Báo cáo] Tài_liệu_quyết_toán_thuế_năm_2026_bản_chính_thức.v2.pdf";
+        let out = format_middle_truncated_filename(long, 32);
+        assert!(out.ends_with(".pdf"), "expected .pdf suffix, got {out}");
+        assert!(out.contains('…'), "expected ellipsis, got {out}");
+        assert!(out.chars().count() <= 32, "len={}", out.chars().count());
+
+        let no_ext = "very_long_filename_without_any_extension_segment_here";
+        let out2 = format_middle_truncated_filename(no_ext, 24);
+        assert!(out2.contains('…'));
+        assert!(out2.chars().count() <= 24);
     }
 }

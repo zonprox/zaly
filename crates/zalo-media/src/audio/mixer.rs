@@ -1,10 +1,9 @@
 //! Multi-SSRC Opus decoder, 20 ms jitter buffer, soft-clamping PCM mixer, and active speaker detection.
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::time::{Duration, Instant};
+use std::collections::{HashMap, HashSet};
 
-use super::codec::OpusDecoder;
-use super::{FRAME_SAMPLES, MAX_PACKET};
+use super::FRAME_SAMPLES;
+use super::jitter::AdaptiveOpusJitterBuffer;
 
 /// 16-bit PCM RMS threshold to activate speaking state (`.speaking` on the participant grid).
 /// ~700 (approx -33 dBFS) so ambient room noise does not continuously flicker the green border.
@@ -30,18 +29,10 @@ pub fn frame_rms(pcm: &[i16]) -> u16 {
 }
 
 struct PeerDecodeStream {
-    dec: OpusDecoder,
-    /// Queued Opus packet awaiting playback, keyed by extended seq `(ROC << 16) | seq`.
-    packets: BTreeMap<u64, Vec<u8>>,
-    /// Decoded PCM queue (supports 20 / 40 / 60 ms Opus frames without failing with BufferTooSmall).
-    pcm_queue: VecDeque<i16>,
-    next: Option<u64>,
-    first_at: Option<Instant>,
-    underruns: u8,
+    jitter: AdaptiveOpusJitterBuffer,
     speaking_hold: u8,
     was_speaking: bool,
     idle_ticks: u16,
-    decoded_ok: bool,
 }
 
 /// Multi-SSRC Opus decoder + 20 ms PCM mixer (`i32` soft-clamp) + RMS-based active speaker detection.
@@ -78,7 +69,7 @@ impl MultiStreamOpusMixer {
         if let Some((&ssrc, _)) = self
             .peers
             .iter()
-            .filter(|(_, p)| !p.decoded_ok && p.idle_ticks >= 5)
+            .filter(|(_, p)| !p.jitter.decoded_ok() && p.idle_ticks >= 5)
             .max_by_key(|(_, p)| p.idle_ticks)
         {
             return Some(ssrc);
@@ -91,9 +82,9 @@ impl MultiStreamOpusMixer {
             .map(|(&ssrc, _)| ssrc)
     }
 
-    /// Push 1 Opus packet for `ssrc` into that participant's jitter buffer.
+    /// Push 1 Opus packet for `ssrc` into that participant's adaptive jitter buffer.
     pub fn push_opus(&mut self, ssrc: u32, seq: u64, packet: &[u8]) {
-        if ssrc == 0 || packet.is_empty() || packet.len() > MAX_PACKET {
+        if ssrc == 0 || packet.is_empty() || packet.len() > super::MAX_PACKET {
             return;
         }
         if let Some(ref allowed) = self.authorized_ssrcs
@@ -114,160 +105,27 @@ impl MultiStreamOpusMixer {
         let stream = match self.peers.entry(ssrc) {
             std::collections::hash_map::Entry::Occupied(o) => o.into_mut(),
             std::collections::hash_map::Entry::Vacant(v) => {
-                let Ok(dec) = OpusDecoder::new() else {
+                let Ok(jitter) = AdaptiveOpusJitterBuffer::new(true) else {
                     return;
                 };
                 v.insert(PeerDecodeStream {
-                    dec,
-                    packets: BTreeMap::new(),
-                    pcm_queue: VecDeque::with_capacity(FRAME_SAMPLES * 4),
-                    next: None,
-                    first_at: None,
-                    underruns: 0,
+                    jitter,
                     speaking_hold: 0,
                     was_speaking: false,
                     idle_ticks: 0,
-                    decoded_ok: false,
                 })
             }
         };
-        if let Some(n) = stream.next
-            && seq < n
-        {
-            // If the peer sends slightly slower (e.g., ~46 pkt/s vs. 50 tick/s), causing a real packet
-            // to arrive 1-3 ticks late right after PLC, roll `next` back instead of dropping it for smooth audio
-            // rather than entering a continuous underrun/reset crackling loop.
-            if stream.packets.is_empty() && stream.underruns > 0 && n.saturating_sub(seq) <= 3 {
-                stream.next = Some(seq);
-                stream.underruns = 0;
-            } else {
-                return; // packet arrived too late after a newer packet was already played
-            }
-        }
-        // Cap jitter buffer at 10 packets (~200 ms) to keep latency low.
-        while stream.packets.len() >= 10 {
-            if let Some(k) = stream.packets.keys().next().copied() {
-                stream.packets.remove(&k);
-                if stream.next.is_some_and(|n| n <= k) {
-                    stream.next = stream.packets.keys().next().copied();
-                }
-            } else {
-                break;
-            }
-        }
-        stream.packets.insert(seq, packet.to_vec());
-        if stream.first_at.is_none() {
-            stream.first_at = Some(Instant::now());
-        }
-    }
-
-    fn pop_pcm_frame(queue: &mut VecDeque<i16>) -> Option<[i16; FRAME_SAMPLES]> {
-        if queue.len() < FRAME_SAMPLES {
-            return None;
-        }
-        let mut out = [0i16; FRAME_SAMPLES];
-        for dst in out.iter_mut() {
-            *dst = queue.pop_front().unwrap_or(0);
-        }
-        Some(out)
+        let _ = stream.jitter.push_packet(seq, packet);
     }
 
     /// Pop 1 20 ms frame from the stream (decodes 20/40/60 ms, or uses FEC/PLC on packet loss).
     /// Returns `(pcm_frame, decoded_from_real_packet)`.
     fn next_frame(peer: &mut PeerDecodeStream) -> (Option<[i16; FRAME_SAMPLES]>, bool) {
-        if let Some(ready_pcm) = Self::pop_pcm_frame(&mut peer.pcm_queue) {
-            return (Some(ready_pcm), peer.decoded_ok);
+        match peer.jitter.pop_frame() {
+            Some(f) => (Some(f.pcm), f.from_real_packet),
+            None => (None, false),
         }
-        if peer.next.is_none() && !peer.packets.is_empty() {
-            let ready = peer.packets.len() >= 2
-                || peer
-                    .first_at
-                    .map(|t| t.elapsed() >= Duration::from_millis(80))
-                    .unwrap_or(false);
-            if ready {
-                peer.next = peer.packets.keys().next().copied();
-                peer.underruns = 0;
-            }
-        }
-        // If >7 packets (~140 ms) accumulate from network bursts, trim 1 oldest packet to keep latency low.
-        if peer.packets.len() > 7
-            && let Some(oldest) = peer.packets.keys().next().copied()
-        {
-            peer.packets.remove(&oldest);
-            if peer.next.is_some_and(|n| n <= oldest) {
-                peer.next = peer.packets.keys().next().copied();
-            }
-        }
-        let Some(seq) = peer.next else {
-            return (None, false);
-        };
-        let mut decode_buf = [0i16; FRAME_SAMPLES * 6];
-
-        if let Some(pkt) = peer.packets.remove(&seq) {
-            peer.underruns = 0;
-            let mut decoded_real = false;
-            if let Ok(n) = peer.dec.decode(&pkt, &mut decode_buf, false)
-                && n > 0
-            {
-                peer.pcm_queue.extend(&decode_buf[..n]);
-                peer.decoded_ok = true;
-                decoded_real = true;
-            }
-            peer.next = Some(seq + 1);
-            return (Self::pop_pcm_frame(&mut peer.pcm_queue), decoded_real);
-        }
-
-        if !peer.decoded_ok {
-            // Do not synthesize PLC frames for streams that have never decoded valid Opus audio.
-            peer.next = peer.packets.keys().next().copied();
-            return (None, false);
-        }
-
-        let next_key = peer.packets.range((seq + 1)..).next().map(|(k, _)| *k);
-        match next_key {
-            Some(k) if k.saturating_sub(seq) <= 5 => {
-                let mut decoded = false;
-                if k == seq + 1
-                    && let Some(pkt) = peer.packets.get(&k)
-                    && let Ok(n) = peer.dec.decode(pkt, &mut decode_buf[..FRAME_SAMPLES], true)
-                    && n > 0
-                {
-                    peer.pcm_queue.extend(&decode_buf[..n]);
-                    decoded = true;
-                }
-                if !decoded
-                    && let Ok(n) = peer
-                        .dec
-                        .decode(&[], &mut decode_buf[..FRAME_SAMPLES], false)
-                    && n > 0
-                {
-                    peer.pcm_queue.extend(&decode_buf[..n]);
-                }
-                peer.underruns = peer.underruns.saturating_add(1);
-                peer.next = Some(seq + 1);
-            }
-            Some(k) => {
-                peer.next = Some(k); // long burst loss: resync
-            }
-            None => {
-                if peer.underruns < 5 {
-                    if let Ok(n) = peer
-                        .dec
-                        .decode(&[], &mut decode_buf[..FRAME_SAMPLES], false)
-                        && n > 0
-                    {
-                        peer.pcm_queue.extend(&decode_buf[..n]);
-                    }
-                    peer.underruns = peer.underruns.saturating_add(1);
-                    peer.next = Some(seq + 1);
-                } else {
-                    peer.next = None;
-                    peer.first_at = None;
-                    peer.underruns = 0;
-                }
-            }
-        }
-        (Self::pop_pcm_frame(&mut peer.pcm_queue), false)
     }
 
     /// Advance 1 20 ms tick: mix up to 1 frame per participant and return `(ssrc, speaking)` state changes.

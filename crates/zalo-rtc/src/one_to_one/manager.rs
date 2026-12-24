@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::Value;
 use tokio::sync::mpsc;
 use zalo_domain::events::DomainEvent;
-use zalo_domain::model::call::{CallSnapshot, IncomingCallInfo};
+use zalo_domain::model::call::{CallSnapshot, IncomingCallInfo, VideoEffectsConfig};
 use zalo_media::screen::PortalCastSession;
 use zalo_media::video::VideoCapture;
 
@@ -30,6 +30,8 @@ pub(crate) enum Cmd {
         input: Option<String>,
         output: Option<String>,
     },
+    SetNoiseSuppression(bool),
+    SetVideoEffects(VideoEffectsConfig),
 }
 
 pub struct ActiveCall {
@@ -180,6 +182,30 @@ impl CallManager {
         };
         if let Some(call) = cur.as_ref() {
             let _ = call.cmd.send(Cmd::SetDevice { input, output });
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn set_noise_suppression(&self, enabled: bool) -> bool {
+        let Ok(cur) = self.current.lock() else {
+            return false;
+        };
+        if let Some(call) = cur.as_ref() {
+            let _ = call.cmd.send(Cmd::SetNoiseSuppression(enabled));
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn set_video_effects(&self, effects: VideoEffectsConfig) -> bool {
+        let Ok(cur) = self.current.lock() else {
+            return false;
+        };
+        if let Some(call) = cur.as_ref() {
+            let _ = call.cmd.send(Cmd::SetVideoEffects(effects));
             true
         } else {
             false

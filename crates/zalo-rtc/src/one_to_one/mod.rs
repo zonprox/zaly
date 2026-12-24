@@ -16,7 +16,8 @@ mod tests;
 pub use assembler::{AuAssembler, H264Assembler, VideoFrame, split_annexb_nals};
 pub use controls::{
     accept, accept_with_options, decline, handle_ws_event, hangup, incoming, invite, mute,
-    set_audio_device, set_camera, set_screen_share, set_speaker_off,
+    set_audio_device, set_camera, set_noise_suppression, set_screen_share, set_speaker_off,
+    set_video_effects,
 };
 pub use manager::{ActiveCall, CallManager, IncomingCall, call_engine_redact, redact_long_strings};
 pub use video_pipeline::{

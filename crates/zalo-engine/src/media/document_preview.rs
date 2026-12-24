@@ -182,6 +182,17 @@ pub(crate) fn is_allowed_preview_url(url: &url::Url) -> bool {
     url.scheme() == "https" && url.host_str().is_some_and(photo_host_allowed)
 }
 
+pub(crate) fn map_preview_http_status(status: reqwest::StatusCode) -> DocumentPreviewError {
+    if matches!(
+        status,
+        reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::GONE
+    ) {
+        DocumentPreviewError::Expired
+    } else {
+        DocumentPreviewError::Network(format!("HTTP {status}"))
+    }
+}
+
 async fn download_preview_in_ram(
     ctx: &EngineContext,
     raw_url: &str,
@@ -227,10 +238,7 @@ async fn download_preview_in_ram(
         ));
     }
     if !resp.status().is_success() {
-        return Err(DocumentPreviewError::Network(format!(
-            "HTTP {}",
-            resp.status()
-        )));
+        return Err(map_preview_http_status(resp.status()));
     }
 
     if let Some(len) = resp.content_length()
@@ -275,20 +283,21 @@ async fn download_preview_in_ram(
     }
 }
 
-fn effective_file_name(title: &str, url: &str) -> String {
+pub(crate) fn effective_file_name(title: &str, url: &str) -> String {
     let t = title.trim();
     if !t.is_empty() {
-        let last = t.rsplit(['/', '\\']).next().unwrap_or(t);
-        if last.contains('.') || !last.is_empty() {
-            let lower = last.to_ascii_lowercase();
-            if lower.contains('.')
-                || matches!(
-                    lower.as_str(),
-                    "dockerfile" | "makefile" | "readme" | "license" | "changelog"
-                )
-            {
-                return last.to_string();
-            }
+        let last = t.rsplit(['/', '\\']).next().unwrap_or(t).trim();
+        if DocumentKind::detect(last, "").is_some() {
+            return last.to_string();
+        }
+        if let Some((stem, ext)) = last.rsplit_once('.')
+            && !stem.is_empty()
+            && !ext.is_empty()
+            && ext.len() <= 10
+            && ext.chars().all(|c| c.is_ascii_alphanumeric())
+            && !ext.chars().all(|c| c.is_ascii_digit())
+        {
+            return last.to_string();
         }
     }
     let clean_url = url.split('#').next().unwrap_or(url);

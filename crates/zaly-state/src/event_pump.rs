@@ -26,7 +26,9 @@ use crate::actions::now_ms;
 use crate::actions::social::load_contacts_now;
 pub use crate::event_pump_calls::update_thread_from_message;
 use crate::event_pump_calls::{
-    handle_call_snapshot, handle_call_video_frame, handle_group_call_snapshot, handle_system_event,
+    handle_audio_test_level, handle_audio_test_state, handle_call_snapshot,
+    handle_call_video_frame, handle_camera_preview_frame, handle_group_call_snapshot,
+    handle_system_event,
 };
 use crate::media_cache::MediaCache;
 use crate::runtime::trim_c_heap_throttled;
@@ -540,6 +542,15 @@ fn dispatch_domain_event(reg: &AppRegistry, ev: DomainEvent, cx: &mut App) {
                 cx.notify();
             });
             emit_call_windows(reg, cx);
+        }
+        DomainEvent::AudioTestLevel { session_id, rms } => {
+            handle_audio_test_level(reg, session_id, rms, cx);
+        }
+        DomainEvent::AudioTestState { session_id, phase } => {
+            handle_audio_test_state(reg, session_id, phase, cx);
+        }
+        DomainEvent::CameraPreviewFrame { seq, width, height } => {
+            handle_camera_preview_frame(reg, seq, width, height, cx);
         }
         DomainEvent::SecurityWarning { kind, detail } => {
             let lang = reg.lang(cx);

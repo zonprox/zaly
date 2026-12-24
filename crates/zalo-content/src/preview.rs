@@ -240,8 +240,10 @@ pub fn media_src(kind_hint: &str, thumb: &str, url: &str, href: &str) -> MediaSr
 pub fn file_name_hint(kind_hint: &str, title: &str, url: &str) -> String {
     let t = title.trim();
     let title_ext = ext_of(t);
-    let url_ext = ext_of(url);
-    if !t.is_empty() && !title_ext.is_empty() && (url_ext.is_empty() || title_ext == url_ext) {
+    let title_has_valid_ext = !title_ext.is_empty()
+        && title_ext.chars().all(|c| c.is_ascii_alphanumeric())
+        && !title_ext.chars().all(|c| c.is_ascii_digit());
+    if !t.is_empty() && title_has_valid_ext {
         return t.to_string();
     }
     let path = url.split(['?', '#']).next().unwrap_or(url);
@@ -422,6 +424,18 @@ mod tests {
         assert_eq!(
             file_name_hint("file", "bao cao.pdf", "https://sf/bao%20cao.pdf"),
             "bao cao.pdf"
+        );
+        assert_eq!(
+            file_name_hint(
+                "file",
+                "[Invoice] report.v2.final.pdf",
+                "https://cdn.zdn.vn/abc123.bin?dl=1"
+            ),
+            "[Invoice] report.v2.final.pdf"
+        );
+        assert_eq!(
+            file_name_hint("file", "Report.2026.01", "https://cdn.zdn.vn/report.pdf"),
+            "report.pdf"
         );
         assert_eq!(
             file_name_hint("image", "ẢNH KHÔNG ĐUÔI", "https://z/xyz.png?v=1"),

@@ -60,6 +60,7 @@ fn album_row_plan(count: usize, first_is_wide: bool) -> Vec<(usize, f32)> {
 
 pub(super) struct PhotoAlbumProps<'a> {
     pub photos: &'a [domain::Message],
+    pub run: &'a [usize],
     pub member_index: &'a domain::GroupMemberIndex,
     pub msg_idx: usize,
     pub bubble_max_w: f32,
@@ -158,10 +159,9 @@ pub(super) fn render_photo_album(
                 file_name_hint(if is_video { "video" } else { "image" }, &att.title, &full);
             if !full.trim().is_empty() {
                 album_urls.push(full.clone());
-                album_items.push((full.clone(), save_name.clone()));
+                album_items.push((full.clone(), save_name));
             }
-            let tile_save_url = full.clone();
-            let tile_save_name = save_name;
+            let tile_msg_idx = props.run.get(pi).copied().unwrap_or(props.msg_idx);
             let seed = hash_text_seed(&format!("{}-{}-{}", pm.id, pi, full));
 
             let r_tl = if row_idx == 0 && ci == 0 {
@@ -211,21 +211,22 @@ pub(super) fn render_photo_album(
                 .tooltip(move |window, cx| {
                     Tooltip::new(t(
                         lang,
-                        "Bấm để xem · Chuột phải để lưu mục này",
-                        "Click to view · Right-click to save item",
+                        "Bấm để xem · Chuột phải để mở tuỳ chọn",
+                        "Click to view · Right-click for options",
                     ))
                     .build(window, cx)
                 })
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_mouse_down(MouseButton::Right, move |_, _, cx| {
+                .on_mouse_down(MouseButton::Right, move |ev, _, cx| {
                     cx.stop_propagation();
-                    if !tile_save_url.trim().is_empty() {
-                        actions::media::save_single_album_tile(
-                            tile_save_url.clone(),
-                            tile_save_name.clone(),
-                            cx,
-                        );
-                    }
+                    let x = f32::from(ev.position.x) as f64;
+                    let y = f32::from(ev.position.y) as f64;
+                    crate::features::overlays::menus::open_message_menu_single_tile(
+                        tile_msg_idx,
+                        x,
+                        y,
+                        cx,
+                    );
                 })
                 .on_click(move |_, _, cx| {
                     cx.stop_propagation();

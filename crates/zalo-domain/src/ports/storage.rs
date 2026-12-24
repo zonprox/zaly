@@ -195,6 +195,10 @@ pub trait ConversationRepository: Send + Sync {
     fn sync_muted_flags(&self, muted_ids: &[String]);
     fn is_conversation_muted(&self, id: &str) -> bool;
     fn server_muted_ids(&self) -> HashSet<String>;
+    fn is_conversation_group(&self, _id: &str) -> bool {
+        false
+    }
+    fn remove_group_id(&self, _id: &str) {}
     fn set_conversation_pin(&self, id: &str, pin: Option<&str>);
     fn verify_conversation_pin_status(&self, id: &str, pin: &str) -> bool;
     fn is_conversation_hidden(&self, id: &str) -> DomainResult<bool>;

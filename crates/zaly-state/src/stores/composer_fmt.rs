@@ -186,6 +186,12 @@ impl ComposerFmt {
         !self.spans.is_empty() || !self.line_lists.is_empty()
     }
 
+    /// Returns `true` when neither spans/line-lists nor active typing styles are present,
+    /// allowing plain-text keystrokes to bypass `sync_text_edit` and editor decorations.
+    pub fn is_plain_text_mode(&self) -> bool {
+        !self.has_rich_content() && self.typing_style().is_empty()
+    }
+
     pub fn clear(&mut self) {
         *self = Self::default();
     }

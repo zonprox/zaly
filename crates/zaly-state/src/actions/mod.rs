@@ -3,6 +3,7 @@
 pub mod appearance;
 pub mod auth;
 pub mod call;
+pub mod call_devices;
 pub mod call_group;
 pub mod chat;
 mod chat_cloud;

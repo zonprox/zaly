@@ -380,6 +380,7 @@ impl AppRegistry {
         if let Some(ref fam) = next.ui_font_family {
             self.register_custom_font_async(fam.clone(), cx);
         }
+        actions::call_devices::sync_call_settings_to_engine(cx);
         next
     }
 
@@ -417,12 +418,51 @@ impl AppRegistry {
         let next = self.settings.update(cx, |s, cx| {
             let merged = s.shell_settings.apply_patch(patch);
             s.apply_shell_settings(merged.clone());
+            if patch.call_noise_suppression.is_some() {
+                s.audio_loopback_ns = merged.call_noise_suppression;
+            }
             cx.notify();
             merged
         });
         self.engine.set_lang(Lang::from_code(&next.lang));
         self.engine
             .set_anti_recall_policy(next.anti_recall_policy());
+        if patch.call_input_device.is_some()
+            || patch.call_output_device.is_some()
+            || patch.call_camera_device.is_some()
+        {
+            let engine = Arc::clone(&self.engine);
+            let inp = next.call_input_device.clone();
+            let out = next.call_output_device.clone();
+            let cam = next.call_camera_device.clone();
+            runtime::spawn_bg(async move {
+                let _ = tokio::task::spawn_blocking(move || {
+                    engine.calls().sync_device_prefs(&inp, &out, &cam);
+                })
+                .await;
+            });
+        }
+        if let Some(ns) = patch.call_noise_suppression {
+            let engine = Arc::clone(&self.engine);
+            runtime::spawn_bg(async move {
+                let _ = tokio::task::spawn_blocking(move || {
+                    let _ = engine.calls().set_call_noise_suppression(ns);
+                })
+                .await;
+            });
+        }
+        if patch.video_mirror.is_some()
+            || patch.video_filter.is_some()
+            || patch.virtual_bg_mode.is_some()
+            || patch.virtual_bg_custom_path.is_some()
+        {
+            let vfx = next.video_effects_config();
+            let engine = Arc::clone(&self.engine);
+            runtime::spawn_bg(async move {
+                engine.calls().update_camera_preview_effects(vfx.clone());
+                let _ = engine.calls().set_call_video_effects(vfx).await;
+            });
+        }
         if patch.sidebar_collapsed.is_some()
             || patch.dock_reveal_mode.is_some()
             || patch.dock_pill_y_ratio.is_some()
@@ -684,6 +724,7 @@ impl AppRegistry {
 
     /// Reset all scoped stores and GPU caches when logging out or switching accounts.
     pub fn reset_session_stores(&self, cx: &mut App) {
+        actions::call_devices::stop_all_device_tests(cx);
         self.clipboard.clear();
         self.platform.sound_service().stop_ringtone_loop();
         self.platform.sound_service().stop_preview();
@@ -840,6 +881,7 @@ pub fn init_app_registry(
     if let Some(fam) = initial_font {
         registry.register_custom_font_async(fam, cx);
     }
+    actions::call_devices::sync_call_settings_to_engine(cx);
 
     cx.set_global(registry.clone());
     registry

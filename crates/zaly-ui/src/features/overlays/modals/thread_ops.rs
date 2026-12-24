@@ -8,11 +8,29 @@ use zalo_domain::model as domain;
 use zaly_state::{ActiveModal, AppRegistry, actions};
 
 use crate::design::primitives::avatar::render_avatar;
+use crate::design::primitives::checkbox::render_checkbox;
 use crate::design::primitives::modal_frame::{action_btn, modal_backdrop, modal_header};
 use crate::design::primitives::otp_input::{OtpCodeInput, OtpCodeSize};
 use crate::design::theme::Palette;
 
 use super::{GlobalModalsView, close_active_modal};
+
+/// Synchronize leave-group modal checkbox state when opening a new thread session.
+pub(super) fn sync_leave_modal_options(
+    last_tid: &mut String,
+    leave_silent: &mut bool,
+    leave_delete_chat: &mut bool,
+    tid: &str,
+) -> bool {
+    if last_tid.as_str() != tid {
+        *last_tid = tid.to_string();
+        *leave_silent = false;
+        *leave_delete_chat = true;
+        true
+    } else {
+        false
+    }
+}
 
 impl GlobalModalsView {
     pub(super) fn submit_hide_conv(
@@ -231,15 +249,27 @@ impl GlobalModalsView {
     }
 
     pub(super) fn render_confirm_thread_modal(
-        &self,
+        &mut self,
         tid: String,
         act: String,
         name: String,
         lang: Lang,
         pal: Palette,
+        cx: &mut Context<Self>,
     ) -> AnyElement {
         let is_leave = act == "leave";
         let is_disperse = act == "disperse";
+        if is_leave {
+            sync_leave_modal_options(
+                &mut self.leave_last_tid,
+                &mut self.leave_silent,
+                &mut self.leave_delete_chat,
+                &tid,
+            );
+        }
+        let leave_silent = self.leave_silent;
+        let leave_delete_chat = self.leave_delete_chat;
+
         let title = if is_disperse {
             t(lang, "Giải tán nhóm", "Disband group")
         } else if is_leave {
@@ -299,6 +329,65 @@ impl GlobalModalsView {
                             .text_color(pal.text2)
                             .child(desc),
                     )
+                    .when(is_leave, |el| {
+                        el.child(
+                            div()
+                                .p(px(10.0))
+                                .rounded(px(10.0))
+                                .bg(pal.surface2)
+                                .border_1()
+                                .border_color(pal.border)
+                                .flex()
+                                .flex_col()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .id("leave-opt-silent")
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.0))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.leave_silent = !this.leave_silent;
+                                            cx.notify();
+                                        }))
+                                        .child(render_checkbox(leave_silent, true, pal))
+                                        .child(
+                                            div()
+                                                .text_size(pal.fs(12.5))
+                                                .text_color(pal.text)
+                                                .child(t(
+                                                    lang,
+                                                    "Rời nhóm trong im lặng",
+                                                    "Leave silently",
+                                                )),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .id("leave-opt-delete-chat")
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(8.0))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.leave_delete_chat = !this.leave_delete_chat;
+                                            cx.notify();
+                                        }))
+                                        .child(render_checkbox(leave_delete_chat, true, pal))
+                                        .child(
+                                            div()
+                                                .text_size(pal.fs(12.5))
+                                                .text_color(pal.text)
+                                                .child(t(
+                                                    lang,
+                                                    "Xoá cuộc trò chuyện sau khi rời nhóm",
+                                                    "Delete conversation after leaving",
+                                                )),
+                                        ),
+                                ),
+                        )
+                    })
                     .child(
                         div()
                             .pt(px(10.0))
@@ -334,6 +423,8 @@ impl GlobalModalsView {
                                         actions::group::group_leave_now(
                                             tid.clone(),
                                             name.clone(),
+                                            leave_silent,
+                                            leave_delete_chat,
                                             cx,
                                         );
                                     } else {
@@ -522,5 +613,49 @@ impl GlobalModalsView {
             move |_, cx| close_active_modal(cx),
             card,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn leave_modal_options_reset_deterministically_for_each_new_session() {
+        let mut last_tid = String::new();
+        let mut silent = true;
+        let mut delete_chat = false;
+
+        assert!(sync_leave_modal_options(
+            &mut last_tid,
+            &mut silent,
+            &mut delete_chat,
+            "g-100"
+        ));
+        assert_eq!(last_tid, "g-100");
+        assert!(!silent);
+        assert!(delete_chat);
+
+        // Toggling checkboxes during the same modal session must be preserved on re-render.
+        silent = true;
+        delete_chat = false;
+        assert!(!sync_leave_modal_options(
+            &mut last_tid,
+            &mut silent,
+            &mut delete_chat,
+            "g-100"
+        ));
+        assert!(silent);
+        assert!(!delete_chat);
+
+        // Switching to a different group or re-opening after close resets back to (false, true).
+        assert!(sync_leave_modal_options(
+            &mut last_tid,
+            &mut silent,
+            &mut delete_chat,
+            "g-200"
+        ));
+        assert!(!silent);
+        assert!(delete_chat);
     }
 }

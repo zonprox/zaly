@@ -7,7 +7,7 @@ use zalo_domain::i18n::{Lang, t};
 use zalo_domain::model as domain;
 use zaly_state::{AppRegistry, actions, runtime};
 
-use crate::design::format::fmt_size;
+use crate::design::format::{fmt_size, format_middle_truncated_filename};
 use crate::design::icons::{IconKind, icon};
 use crate::design::json_light::JsonVal;
 use crate::design::media_bridge::{AsyncImgProps, render_async_img};
@@ -102,23 +102,25 @@ fn sanitize_title_for_ext(title: &str) -> String {
 }
 
 fn file_ext_label(title: &str, url: &str) -> String {
+    let is_valid_ext = |e: &str| {
+        !e.is_empty()
+            && e.len() <= 8
+            && e.chars().all(|c| c.is_ascii_alphanumeric())
+            && !e.chars().all(|c| c.is_ascii_digit())
+    };
     let pick_title = |s: &str| {
         let clean = sanitize_title_for_ext(s);
         clean
             .rsplit_once('.')
             .map(|(_, e)| e.trim().to_ascii_uppercase())
-            .filter(|e| {
-                !e.is_empty() && e.len() <= 8 && e.chars().all(|c| c.is_ascii_alphanumeric())
-            })
+            .filter(|e| is_valid_ext(e))
     };
     let pick_url = |s: &str| {
         let base = s.split(['?', '#']).next().unwrap_or(s);
         let seg = base.rsplit('/').next().unwrap_or(base);
         seg.rsplit_once('.')
             .map(|(_, e)| e.trim().to_ascii_uppercase())
-            .filter(|e| {
-                !e.is_empty() && e.len() <= 8 && e.chars().all(|c| c.is_ascii_alphanumeric())
-            })
+            .filter(|e| is_valid_ext(e))
     };
     pick_title(title)
         .or_else(|| pick_url(url))
@@ -278,6 +280,7 @@ pub(super) fn render_file_bubble(
     };
     let sanitized_title = sanitize_title_for_ext(&full_file_title);
     let full_title_tip = full_file_title.clone();
+    let display_file_title = format_middle_truncated_filename(&full_file_title, 34);
     let is_previewable = domain::DocumentKind::is_previewable(&sanitized_title, &url);
     let declared_size = u64::try_from(att.size).ok().filter(|&s| s > 0);
 
@@ -357,7 +360,7 @@ pub(super) fn render_file_bubble(
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(pal.text)
                         .truncate()
-                        .child(full_file_title),
+                        .child(display_file_title),
                 )
                 .child(
                     div()
@@ -669,8 +672,20 @@ fn render_folder_bubble(props: FolderBubbleProps<'_>, cx: &mut App) -> AnyElemen
 
 #[cfg(test)]
 mod tests {
-    use super::detect_folder_file_count;
+    use super::{detect_folder_file_count, file_ext_label};
     use zalo_domain::model as domain;
+
+    #[test]
+    fn file_ext_label_ignores_numeric_date_suffix_and_falls_back_to_url_ext() {
+        assert_eq!(
+            file_ext_label("Report.2026.01", "https://cdn.zdn.vn/files/report.pdf?dl=1"),
+            "PDF"
+        );
+        assert_eq!(
+            file_ext_label("[Invoice] report.v2.final.pdf", "https://cdn.zdn.vn/x.bin"),
+            "PDF"
+        );
+    }
 
     #[test]
     fn detect_folder_file_count_ignores_regular_share_file_and_detects_folders() {

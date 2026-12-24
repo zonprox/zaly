@@ -20,22 +20,22 @@ pub(crate) fn ocr_models_root(ctx: &EngineContext) -> PathBuf {
     ctx.data_dir.join("ocr_models")
 }
 
-fn hf_host_allowed(host: &str) -> bool {
+pub(crate) fn hf_host_allowed(host: &str) -> bool {
     let h = host.trim().to_ascii_lowercase();
     h == "huggingface.co" || h.ends_with(".huggingface.co") || h == "hf.co" || h.ends_with(".hf.co")
 }
 
-fn build_ocr_download_client() -> Result<reqwest::Client, String> {
+pub(crate) fn build_hf_download_client() -> Result<reqwest::Client, String> {
     zalo_protocol::ensure_tls_provider();
     let policy = reqwest::redirect::Policy::custom(|attempt| {
         if attempt.previous().len() >= MAX_MODEL_REDIRECTS {
-            return attempt.error("too many redirects downloading OCR model");
+            return attempt.error("too many redirects downloading model");
         }
         let u = attempt.url();
         if u.scheme() == "https" && u.host_str().is_some_and(hf_host_allowed) {
             attempt.follow()
         } else {
-            attempt.error("OCR model redirect blocked by HTTPS / HuggingFace allowlist")
+            attempt.error("model redirect blocked by HTTPS / HuggingFace allowlist")
         }
     });
     let builder = reqwest::Client::builder()
@@ -43,9 +43,13 @@ fn build_ocr_download_client() -> Result<reqwest::Client, String> {
         .timeout(Duration::from_secs(300))
         .redirect(policy);
     zalo_protocol::proxy::apply_proxy(builder)
-        .map_err(|e| format!("configure proxy for OCR model client: {e}"))?
+        .map_err(|e| format!("configure proxy for model client: {e}"))?
         .build()
-        .map_err(|e| format!("build OCR model client: {e}"))
+        .map_err(|e| format!("build model client: {e}"))
+}
+
+fn build_ocr_download_client() -> Result<reqwest::Client, String> {
+    build_hf_download_client()
 }
 
 /// Snapshot installed status for all 5 PP-OCRv5 language packs (called off-UI-thread and cached

@@ -337,6 +337,7 @@ pub(crate) async fn resolve_cloud_id_for_open(ctx: &EngineContext) -> Result<Str
 
 pub(crate) async fn threads(ctx: &EngineContext) -> Result<Vec<Thread>, String> {
     let guard = ctx.session_guard();
+    let pin_gen_before = ctx.msg_caches.current_pin_mutation_gen();
     let (threads_res, pins, hidden_res, archived_res, labels_res) = tokio::join!(
         threads_raw(ctx),
         get_pin_conversations(ctx),
@@ -352,30 +353,9 @@ pub(crate) async fn threads(ctx: &EngineContext) -> Result<Vec<Thread>, String> 
     let me_uid = ctx.current_uid().unwrap_or_default();
     let pins_ok = pins.is_ok();
     let hidden_ok = hidden_res.is_ok();
-    let parsed_pins: Option<Vec<String>> = pins.ok().map(|v| {
-        let mut out = Vec::new();
-        for list in [
-            v.get("conversations")
-                .or_else(|| v.pointer("/data/conversations"))
-                .or_else(|| v.get("data"))
-                .and_then(|x| x.as_array()),
-            v.get("otherTabConvs")
-                .or_else(|| v.pointer("/data/otherTabConvs"))
-                .and_then(|x| x.as_array()),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            for x in list {
-                if let Some(s) = x.as_str().map(str::trim).filter(|s| !s.is_empty())
-                    && !out.iter().any(|p| p == s)
-                {
-                    out.push(s.to_string());
-                }
-            }
-        }
-        out
-    });
+    let parsed_pins: Option<(Vec<String>, HashMap<String, u8>)> = pins
+        .ok()
+        .map(|v| super::moderation_thread::parse_pin_list_with_tabs(&v));
     let parsed_hidden: Option<Vec<String>> = hidden_res
         .as_ref()
         .ok()
@@ -392,31 +372,18 @@ pub(crate) async fn threads(ctx: &EngineContext) -> Result<Vec<Thread>, String> 
         .ok()
         .map(|v| extract_id_list(&v, &["ids", "items", "conversations", "threads", "data"]));
 
-    let (pin_ids, hidden_ids, archived_ids) =
-        if let Ok(mut g) = ctx.msg_caches.aux_thread_cache.lock() {
-            if g.0 != me_uid {
-                *g = (me_uid.clone(), Vec::new(), Vec::new(), Vec::new());
-            }
-            if let Some(v) = parsed_pins {
-                g.1 = v;
-            }
-            if let Some(v) = parsed_hidden {
-                g.2 = v;
-            }
-            if let Some(v) = parsed_archived {
-                g.3 = v;
-            }
-            (g.1.clone(), g.2.clone(), g.3.clone())
-        } else {
-            (
-                parsed_pins.unwrap_or_default(),
-                parsed_hidden.unwrap_or_default(),
-                parsed_archived.unwrap_or_default(),
-            )
-        };
-    if pins_ok {
-        ctx.sync_pinned_flags(&pin_ids);
-    }
+    let (pin_ids, hidden_ids, archived_ids) = {
+        let _pin_guard = ctx.pin_lock.lock().await;
+        super::moderation_thread::commit_threads_aux_snapshot(
+            ctx,
+            &me_uid,
+            pin_gen_before,
+            pins_ok,
+            parsed_pins,
+            parsed_hidden,
+            parsed_archived,
+        )
+    };
     if hidden_ok {
         ctx.sync_hidden_flags(&hidden_ids);
     }

@@ -32,6 +32,150 @@ impl Default for LiveFrame {
 /// `(input_devices, output_devices)` as `(device_id, display_label)` pairs.
 pub type AudioDeviceLists = (Vec<(String, String)>, Vec<(String, String)>);
 
+/// Pre-call audio device test lifecycle phase.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AudioTestPhase {
+    #[default]
+    Idle,
+    PlayingSpeaker,
+    RecordingMic,
+    RecordedReady,
+    PlayingOriginal,
+    PlayingDenoised,
+    Loopback,
+}
+
+/// Camera color filter mode applied during live calls and settings preview.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VideoFilter {
+    #[default]
+    #[serde(alias = "none")]
+    Natural,
+    SoftBright,
+    Warm,
+    Crisp,
+    LightSmooth,
+    Bw,
+}
+
+impl VideoFilter {
+    pub const ALL: &'static [Self] = &[
+        Self::Natural,
+        Self::SoftBright,
+        Self::Warm,
+        Self::Crisp,
+        Self::LightSmooth,
+        Self::Bw,
+    ];
+
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Natural => "none",
+            Self::SoftBright => "soft_bright",
+            Self::Warm => "warm",
+            Self::Crisp => "crisp",
+            Self::LightSmooth => "light_smooth",
+            Self::Bw => "bw",
+        }
+    }
+
+    pub fn from_id(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "soft_bright" => Self::SoftBright,
+            "warm" => Self::Warm,
+            "crisp" => Self::Crisp,
+            "light_smooth" => Self::LightSmooth,
+            "bw" => Self::Bw,
+            _ => Self::Natural,
+        }
+    }
+}
+
+/// Built-in local virtual background preset image.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VirtualBgPreset {
+    Office,
+    Studio,
+    Cafe,
+    Abstract,
+}
+
+impl VirtualBgPreset {
+    pub const ALL: &'static [Self] = &[Self::Office, Self::Studio, Self::Cafe, Self::Abstract];
+
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Office => "office",
+            Self::Studio => "studio",
+            Self::Cafe => "cafe",
+            Self::Abstract => "abstract",
+        }
+    }
+
+    pub const fn asset_name(self) -> &'static str {
+        match self {
+            Self::Office => "bg-office.webp",
+            Self::Studio => "bg-studio.webp",
+            Self::Cafe => "bg-cafe.webp",
+            Self::Abstract => "bg-abstract.webp",
+        }
+    }
+
+    pub fn from_id(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "office" => Some(Self::Office),
+            "studio" => Some(Self::Studio),
+            "cafe" => Some(Self::Cafe),
+            "abstract" => Some(Self::Abstract),
+            _ => None,
+        }
+    }
+}
+
+/// Virtual background compositing mode for camera preview and video calls.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VirtualBgMode {
+    #[default]
+    None,
+    BlurLight,
+    BlurStrong,
+    Preset(VirtualBgPreset),
+    Custom,
+}
+
+/// Combined camera effects configuration shared between settings, preview, and active calls.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VideoEffectsConfig {
+    pub mirror: bool,
+    pub filter: VideoFilter,
+    pub virtual_bg: VirtualBgMode,
+    pub custom_bg_path: Option<String>,
+}
+
+impl Default for VideoEffectsConfig {
+    fn default() -> Self {
+        Self {
+            mirror: true,
+            filter: VideoFilter::Natural,
+            virtual_bg: VirtualBgMode::None,
+            custom_bg_path: None,
+        }
+    }
+}
+
+impl VideoEffectsConfig {
+    /// Returns `true` when any CPU pixel effect (mirror, color filter, or virtual background)
+    /// requires the RGB24 processing pipeline rather than direct passthrough capture.
+    pub fn needs_pixel_pipeline(&self) -> bool {
+        self.mirror || self.filter != VideoFilter::Natural || self.virtual_bg != VirtualBgMode::None
+    }
+}
+
 /// Camera / video capture device descriptor.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VideoDeviceInfo {

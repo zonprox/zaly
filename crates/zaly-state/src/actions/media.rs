@@ -5,7 +5,8 @@ use std::sync::Arc;
 
 use gpui::{App, AsyncApp};
 use zalo_content::text::bank_card::vietqr_safe_filename;
-use zalo_domain::i18n::t;
+use zalo_domain::i18n::{Lang, t};
+use zalo_domain::model::DocumentPreviewError;
 
 use crate::AppRegistry;
 use crate::actions::chat_helpers::{
@@ -35,6 +36,20 @@ pub use crate::actions::wallpaper::{
     clear_wallpaper, pick_and_set_wallpaper, set_custom_wallpaper_from_file,
     set_wallpaper_brightness, set_wallpaper_preset, set_wallpaper_style,
 };
+
+/// Normalize HTTP 404/410 CDN expiry errors into a localized `vi`/`en` message.
+pub fn map_media_download_error(err: String, lang: Lang) -> String {
+    let lower = err.to_ascii_lowercase();
+    if lower.contains("http 404")
+        || lower.contains("http 410")
+        || lower.contains("404 not found")
+        || lower.contains("410 gone")
+    {
+        DocumentPreviewError::Expired.localized(lang)
+    } else {
+        err
+    }
+}
 
 fn is_safe_external_media_ext(path: &Path) -> bool {
     let ext = path
@@ -142,7 +157,9 @@ pub fn download_file_save_as(url: String, suggested_name: String, cx: &mut App) 
                     reg.show_toast(msg, false, cx);
                 });
             }
-            Ok(Err(e)) => toast_async_if_guard(&reg, &guard, e, true, cx),
+            Ok(Err(e)) => {
+                toast_async_if_guard(&reg, &guard, map_media_download_error(e, lang), true, cx)
+            }
             Err(e) => toast_async_if_guard(&reg, &guard, e.to_string(), true, cx),
         }
     })
@@ -232,7 +249,10 @@ pub fn open_or_download_file(idx: usize, reveal: bool, cx: &mut App) {
                         open_local(&saved_str);
                     }
                 }
-                Ok(Err(e)) => reg.show_toast(e, true, cx),
+                Ok(Err(e)) => {
+                    let lang = reg.lang(cx);
+                    reg.show_toast(map_media_download_error(e, lang), true, cx);
+                }
                 Err(e) => reg.show_toast(e.to_string(), true, cx),
             }
         });
@@ -290,7 +310,10 @@ pub fn view_outside(url: String, is_video: bool, file_name: String, cx: &mut App
                     }
                 }
             }
-            Ok(Err(e)) => toast_async_if_guard(&reg, &guard, e, true, cx),
+            Ok(Err(e)) => {
+                let lang = lang_of(&reg, cx);
+                toast_async_if_guard(&reg, &guard, map_media_download_error(e, lang), true, cx);
+            }
             Err(e) => toast_async_if_guard(&reg, &guard, e.to_string(), true, cx),
         }
     })
@@ -420,7 +443,7 @@ pub fn save_url_to_cloud_now(url: String, file_name: String, is_video: bool, cx:
                     false,
                     cx,
                 ),
-                Ok(Err(e)) => reg.show_toast(e, true, cx),
+                Ok(Err(e)) => reg.show_toast(map_media_download_error(e, lang), true, cx),
                 Err(e) => reg.show_toast(e.to_string(), true, cx),
             }
         });
@@ -832,5 +855,19 @@ mod tests {
             "corrupt managed video must be purged so reopening re-downloads cleanly"
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn map_media_download_error_localizes_404_and_410_expiry() {
+        let vi = map_media_download_error("file download failed: HTTP 404".into(), Lang::Vi);
+        assert!(vi.contains("404/410"));
+        assert!(vi.contains("hết hạn"));
+
+        let en = map_media_download_error("file download failed: HTTP 410".into(), Lang::En);
+        assert!(en.contains("404/410"));
+        assert!(en.contains("expired"));
+
+        let other = map_media_download_error("network timeout".into(), Lang::En);
+        assert_eq!(other, "network timeout");
     }
 }

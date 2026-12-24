@@ -54,8 +54,10 @@ pub struct ZalyAppConfig {
     pub updater_pubkey_b64: Option<&'static str>,
     /// `ZALY_WS_DEBUG` — verbose WebSocket frame logging.
     pub ws_debug: bool,
-    /// `ZALY_CALL_NOISE_SUPPRESSION` — PipeWire AEC noise suppression toggle.
+    /// `ZALY_CALL_NOISE_SUPPRESSION` — PipeWire AEC & DSP noise suppression toggle.
     pub call_noise_suppression: bool,
+    /// Explicit env override for `ZALY_CALL_NOISE_SUPPRESSION` (`None` when unset).
+    pub call_noise_suppression_override: Option<bool>,
     /// `ZALY_LAVAPIPE` — Force Mesa Lavapipe software Vulkan ICD on Linux (`--lavapipe`).
     pub lavapipe: bool,
 }
@@ -141,6 +143,11 @@ impl ZalyAppConfig {
         updater_pubkey_b64: Option<&'static str>,
     ) -> Self {
         let api_watch_secs = non_empty(get("ZALY_API_WATCH")).and_then(|v| v.parse::<u64>().ok());
+        let call_noise_suppression_raw = non_empty(get("ZALY_CALL_NOISE_SUPPRESSION"));
+        let call_noise_suppression_override = call_noise_suppression_raw
+            .as_ref()
+            .map(|raw| is_truthy_app_flag(Some(raw.clone())));
+        let call_noise_suppression = call_noise_suppression_override.unwrap_or(false);
         Self {
             stderr_log: is_truthy_app_flag(get("ZALY_STDERR")),
             self_test: is_truthy_app_flag(get("ZALY_SELF_TEST")),
@@ -152,7 +159,8 @@ impl ZalyAppConfig {
             update_manifest_url: non_empty(get("ZALY_UPDATE_MANIFEST_URL")),
             updater_pubkey_b64: updater_pubkey_b64.filter(|s| !s.trim().is_empty()),
             ws_debug: is_truthy_app_flag(get("ZALY_WS_DEBUG")),
-            call_noise_suppression: is_truthy_app_flag(get("ZALY_CALL_NOISE_SUPPRESSION")),
+            call_noise_suppression,
+            call_noise_suppression_override,
             lavapipe: is_truthy_app_flag(get("ZALY_LAVAPIPE")),
         }
     }
@@ -208,6 +216,7 @@ mod tests {
         assert_eq!(def.updater_pubkey_b64, None);
         assert!(!def.ws_debug);
         assert!(!def.call_noise_suppression);
+        assert_eq!(def.call_noise_suppression_override, None);
         assert!(!def.lavapipe);
 
         let mut map = BTreeMap::new();
@@ -241,6 +250,7 @@ mod tests {
         assert_eq!(cfg.updater_pubkey_b64, Some("base64pubkey=="));
         assert!(cfg.ws_debug);
         assert!(cfg.call_noise_suppression);
+        assert_eq!(cfg.call_noise_suppression_override, Some(true));
         assert!(cfg.lavapipe);
     }
 
@@ -280,6 +290,12 @@ mod tests {
                 !cfg.call_noise_suppression,
                 "expected call_noise_suppression false for {falsy:?}"
             );
+            let expected_override = if falsy.trim().is_empty() {
+                None
+            } else {
+                Some(false)
+            };
+            assert_eq!(cfg.call_noise_suppression_override, expected_override);
         }
     }
 

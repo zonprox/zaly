@@ -13,7 +13,7 @@ use zaly_state::{
     DocumentPreviewPhase, actions, media_cache::MediaCache, runtime,
 };
 
-use crate::design::format::fmt_size;
+use crate::design::format::{fmt_size, format_middle_truncated_filename};
 use crate::design::icons::{IconKind, icon};
 use crate::design::primitives::modal_frame::{action_btn, icon_btn, modal_backdrop};
 use crate::design::theme::{Palette, palette_of};
@@ -305,7 +305,7 @@ fn render_doc_header(
     let title_display = if source.title.trim().is_empty() {
         t(lang, "Xem trước tài liệu", "Document preview").to_string()
     } else {
-        source.title.clone()
+        format_middle_truncated_filename(&source.title, 56)
     };
 
     let mut right_controls = div().flex().items_center().gap(px(6.0)).flex_shrink_0();

@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use zalo_domain::model::conversation::{ConvLabel, LabelState};
 use zalo_domain::model::media::MediaArchive;
@@ -13,9 +14,33 @@ pub const INITIAL_HISTORY_LIMIT: u32 = 35;
 pub const OLDER_PAGE_LIMIT: i64 = 35;
 pub const THREAD_MSG_CACHE_MAX_LEN: usize = INITIAL_HISTORY_LIMIT as usize + 10;
 
-/// Cached `(me_uid, pin_ids, hidden_ids, archived_ids)` snapshot so transient auxiliary API failures
-/// do not cause sidebar pins/labels/tabs to flicker.
-pub(crate) type AuxThreadSnapshot = (String, Vec<String>, Vec<String>, Vec<String>);
+/// Cached auxiliary thread snapshot so transient auxiliary API failures do not cause
+/// sidebar pins/labels/tabs to flicker.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct AuxThreadSnapshot {
+    pub(crate) me_uid: String,
+    pub(crate) pin_ids: Vec<String>,
+    pub(crate) hidden_ids: Vec<String>,
+    pub(crate) archived_ids: Vec<String>,
+    pub(crate) pin_tab_by_id: HashMap<String, u8>,
+}
+
+impl AuxThreadSnapshot {
+    pub(crate) fn clear(&mut self) {
+        self.me_uid.clear();
+        self.pin_ids.clear();
+        self.hidden_ids.clear();
+        self.archived_ids.clear();
+        self.pin_tab_by_id.clear();
+    }
+
+    pub(crate) fn reset_for_uid(&mut self, uid: &str) {
+        if self.me_uid != uid {
+            self.clear();
+            self.me_uid = uid.to_string();
+        }
+    }
+}
 
 /// All instance-owned in-memory caches for threads, messages, media archives, and labels.
 #[derive(Debug)]
@@ -24,6 +49,7 @@ pub struct MessagingCaches {
     pub(crate) older_page_cache: Mutex<HashMap<(String, i64), Vec<Message>>>,
     pub(crate) thread_media_cache: Mutex<HashMap<String, MediaArchive>>,
     pub(crate) aux_thread_cache: Mutex<AuxThreadSnapshot>,
+    pub(crate) pin_mutation_gen: AtomicU64,
     pub(crate) labels_cache: Mutex<LabelState>,
     pub(crate) labels_owner_uid: Mutex<String>,
     pub(crate) hydrated_rich_threads: Mutex<HashSet<String>>,
@@ -43,7 +69,8 @@ impl MessagingCaches {
             thread_msg_cache: Mutex::new(HashMap::new()),
             older_page_cache: Mutex::new(HashMap::new()),
             thread_media_cache: Mutex::new(HashMap::new()),
-            aux_thread_cache: Mutex::new((String::new(), Vec::new(), Vec::new(), Vec::new())),
+            aux_thread_cache: Mutex::new(AuxThreadSnapshot::default()),
+            pin_mutation_gen: AtomicU64::new(0),
             labels_cache: Mutex::new(LabelState {
                 version: 0,
                 labels: default_label_palette(),
@@ -172,10 +199,19 @@ impl MessagingCaches {
             .unwrap_or_else(default_label_palette)
     }
 
+    pub(crate) fn current_pin_mutation_gen(&self) -> u64 {
+        self.pin_mutation_gen.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn bump_pin_mutation_gen(&self) -> u64 {
+        self.pin_mutation_gen.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
     pub fn clear_all(&self) {
         self.invalidate_all_msg_caches();
+        self.bump_pin_mutation_gen();
         if let Ok(mut g) = self.aux_thread_cache.lock() {
-            *g = (String::new(), Vec::new(), Vec::new(), Vec::new());
+            g.clear();
         }
         if let Ok(mut owner) = self.labels_owner_uid.lock() {
             owner.clear();

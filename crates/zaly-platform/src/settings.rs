@@ -108,6 +108,7 @@ pub fn sanitize_global_shell_settings(settings: &ShellSettings) -> ShellSettings
     out.anti_recall_max_file_mb = 20;
     out.anti_recall_quota_mb = 512;
     out.wallpaper = WallpaperConfig::default();
+    out.virtual_bg_custom_path = None;
     out
 }
 
@@ -132,6 +133,12 @@ pub fn merge_account_settings(global: &ShellSettings, account: &ShellSettings) -
     out.anti_recall_max_file_mb = account.anti_recall_max_file_mb;
     out.anti_recall_quota_mb = account.anti_recall_quota_mb;
     out.wallpaper = account.wallpaper.sanitized();
+    out.virtual_bg_custom_path = account
+        .virtual_bg_custom_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 1024 && !s.chars().any(char::is_control))
+        .map(str::to_string);
     out
 }
 
@@ -580,11 +587,19 @@ mod tests {
             ocr_auto_detect_lightbox: true,
             ocr_active_pack: "latin".into(),
             custom_hotkeys: Default::default(),
+            call_input_device: "mic-1".into(),
+            call_output_device: "spk-1".into(),
+            call_camera_device: "/dev/video0".into(),
+            call_noise_suppression: true,
+            video_mirror: true,
+            video_filter: zalo_domain::model::call::VideoFilter::Natural,
+            virtual_bg_mode: zalo_domain::model::call::VirtualBgMode::None,
+            virtual_bg_custom_path: None,
         };
         let json = serde_json::to_string(&s).unwrap();
         let v: serde_json::Value = serde_json::from_str(&json).unwrap();
         let obj = v.as_object().unwrap();
-        assert_eq!(obj.len(), 56);
+        assert_eq!(obj.len(), 64);
         assert_eq!(v["sound_in_active_chat"], true);
         assert_eq!(v["pin_strangers_group"], true);
         assert!(v["media_viewer_bounds"].is_null());
@@ -758,6 +773,7 @@ mod tests {
             dock_reveal_mode: DockRevealMode::HoverEdge,
             composer_fmt_open: true,
             wallpaper: wp,
+            virtual_bg_custom_path: Some("/tmp/accounts/alice/vbg_custom.png".into()),
             ..Default::default()
         };
         save_shell_settings(&dir, &alice);
@@ -770,10 +786,16 @@ mod tests {
         assert_eq!(global.dock_reveal_mode, DockRevealMode::HoverEdge);
         assert!(global.composer_fmt_open);
         assert_eq!(global.wallpaper, WallpaperConfig::default());
+        assert_eq!(global.virtual_bg_custom_path, None);
 
         let bob = load_account_settings(&dir, "bob");
         assert_eq!(bob.wallpaper, WallpaperConfig::default());
+        assert_eq!(bob.virtual_bg_custom_path, None);
         let alice_back = load_account_settings(&dir, "alice");
+        assert_eq!(
+            alice_back.virtual_bg_custom_path.as_deref(),
+            Some("/tmp/accounts/alice/vbg_custom.png")
+        );
         assert_eq!(
             alice_back.wallpaper.global_path.as_deref(),
             Some("/tmp/alice-bg.png")

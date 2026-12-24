@@ -6,6 +6,7 @@
 
 #![deny(unsafe_code)]
 
+pub mod backgrounds;
 pub mod branding;
 pub mod changelog;
 pub mod emoji;

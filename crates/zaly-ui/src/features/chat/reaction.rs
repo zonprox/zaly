@@ -21,6 +21,7 @@ use zalo_domain::model as domain;
 use zaly_state::{ActiveModal, AppRegistry, PickerStore, actions};
 
 use crate::design::format::{looks_unresolved_uid_name, resolve_person_identity};
+use crate::design::icons::{IconKind, icon};
 use crate::design::media_bridge::request_emoji;
 use crate::design::theme::{Palette, dark_palette, palette_of};
 use crate::design::tokens::Elevation;
@@ -231,6 +232,11 @@ pub fn resolve_reactor_names(
     out
 }
 
+/// Pure hover gating helper: quick-react corner button is visible ONLY when hovering the bubble.
+pub fn should_show_quick_react_button(can_react: bool, is_hovered: bool) -> bool {
+    can_react && is_hovered
+}
+
 /// Render aggregated reaction pill row + bubble bottom-right quick-react button.
 pub fn render_reaction_pills(
     msg_idx: usize,
@@ -241,21 +247,16 @@ pub fn render_reaction_pills(
 ) -> Option<(AnyElement, bool)> {
     let can_react = can_send_reaction(msg);
     let total = reaction_total(msg);
-    if total == 0 && (!can_react || !is_hovered) {
+    let show_quick = should_show_quick_react_button(can_react, is_hovered);
+    if total == 0 && !show_quick {
         return None;
     }
 
-    let (lang, quick_code, has_my_react) = {
+    let (lang, has_my_react) = {
         let reg = AppRegistry::get(cx);
-        let qc_raw = reg.settings.read(cx).quick_react_code.clone();
-        let qc = if qc_raw.trim().is_empty() {
-            "/-heart".to_string()
-        } else {
-            qc_raw
-        };
         let uid = reg.session.read(cx).effective_uid().to_string();
         let mine_rx = my_reaction(&reg.chat.read(cx).messages, msg_idx, &uid).is_some();
-        (reg.lang(cx), qc, mine_rx)
+        (reg.lang(cx), mine_rx)
     };
 
     let previews = reaction_preview(msg, 3);
@@ -430,21 +431,15 @@ pub fn render_reaction_pills(
         row = row.child(pill_wrap);
     }
 
-    if can_react {
+    if show_quick {
         let btn_id = ElementId::Name(SharedString::from(format!("rx-quick-{msg_idx}")));
-        let btn_bg = if has_my_react {
-            pal.accent_soft
-        } else if pal.is_dark {
+        let btn_bg = if pal.is_dark {
             pal.surface2
         } else {
             pal.white()
         };
         let btn_hover = pal.surface3;
-        let btn_border = if has_my_react {
-            pal.accent2
-        } else {
-            pal.border_strong
-        };
+        let btn_border = pal.border_strong;
 
         let quick_btn = div()
             .id(btn_id)
@@ -482,7 +477,7 @@ pub fn render_reaction_pills(
                 let y = f32::from(ev.position.y) as f64;
                 crate::features::overlays::menus::open_quick_react_menu(msg_idx, (x, y), cx);
             })
-            .child(render_reaction_glyph(&quick_code, 13.5, cx));
+            .child(icon(IconKind::Smile, 13.0, pal.muted));
 
         row = row.child(quick_btn);
     }
@@ -672,5 +667,13 @@ mod tests {
         );
         assert_eq!(store.reaction_sprite_pos(":party:"), None);
         assert_eq!(store.reaction_sprite_pos(""), None);
+    }
+
+    #[test]
+    fn quick_react_button_only_visible_when_hovered_and_can_react() {
+        assert!(!should_show_quick_react_button(false, false));
+        assert!(!should_show_quick_react_button(false, true));
+        assert!(!should_show_quick_react_button(true, false));
+        assert!(should_show_quick_react_button(true, true));
     }
 }

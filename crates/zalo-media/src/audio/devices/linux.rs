@@ -474,7 +474,7 @@ impl Drop for PlatformCapture {
 
 pub(crate) enum PlatformPlayback {
     Pulse {
-        stdin: ChildStdin,
+        stdin: Option<ChildStdin>,
         child_slot: Arc<Mutex<Option<Child>>>,
     },
     Cpal(super::CpalPlayback),
@@ -499,7 +499,7 @@ impl PlatformPlayback {
         }) {
             *child_slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(child);
             return Some(Self::Pulse {
-                stdin,
+                stdin: Some(stdin),
                 child_slot: child_slot.clone(),
             });
         }
@@ -509,6 +509,9 @@ impl PlatformPlayback {
     pub(crate) fn write_pcm_16k(&mut self, pcm: &[i16]) -> bool {
         match self {
             Self::Pulse { stdin, .. } => {
+                let Some(stdin) = stdin.as_mut() else {
+                    return false;
+                };
                 let mut bytes = Vec::with_capacity(pcm.len() * 2);
                 for &s in pcm {
                     bytes.extend_from_slice(&s.to_le_bytes());
@@ -526,6 +529,9 @@ impl PlatformPlayback {
     pub(crate) fn write_silence_frame(&mut self) -> bool {
         match self {
             Self::Pulse { stdin, .. } => {
+                let Some(stdin) = stdin.as_mut() else {
+                    return false;
+                };
                 let bytes = [0u8; FRAME_SAMPLES * 2];
                 if stdin.write_all(&bytes).is_err() {
                     return false;
@@ -534,6 +540,40 @@ impl PlatformPlayback {
                 true
             }
             Self::Cpal(pb) => pb.is_alive(),
+        }
+    }
+
+    /// Close stdin (for PulseAudio) or drain the audio ring buffer before teardown so short chimes
+    /// and playback tails are never cut off abruptly.
+    pub(crate) fn finish_and_drain(mut self, max_wait: Duration) {
+        match &mut self {
+            Self::Pulse { stdin, child_slot } => {
+                drop(stdin.take());
+                let deadline = Instant::now() + max_wait;
+                while Instant::now() < deadline {
+                    let done = child_slot
+                        .lock()
+                        .ok()
+                        .and_then(|mut g| {
+                            if let Some(c) = g.as_mut() {
+                                c.try_wait().ok().flatten().map(|_| {
+                                    g.take();
+                                    true
+                                })
+                            } else {
+                                Some(true)
+                            }
+                        })
+                        .unwrap_or(true);
+                    if done {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(15));
+                }
+            }
+            Self::Cpal(pb) => {
+                pb.wait_drain(max_wait);
+            }
         }
     }
 }

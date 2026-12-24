@@ -141,6 +141,7 @@ pub fn refresh_app_lock_status(cx: &mut App) {
                 newly_locked
             });
             if locked_changed {
+                crate::actions::call_devices::stop_all_device_tests(cx);
                 reg_done.clipboard.clear();
                 reg_done.platform.close_incoming_call_notification();
                 emit_call_windows(&reg_done, cx);
@@ -181,6 +182,7 @@ pub fn lock_app_now(cx: &mut App) {
         return;
     }
     crate::actions::chat_draft::flush_thread_draft_now(cx);
+    crate::actions::call_devices::stop_all_device_tests(cx);
     reg.clipboard.clear();
     crate::actions::media::stop_voice_playback(cx);
     reg.picker.update(cx, |p, cx| {

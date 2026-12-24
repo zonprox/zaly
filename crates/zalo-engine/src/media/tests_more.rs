@@ -372,6 +372,18 @@ fn sanitize_download_name_blocks_traversal_and_windows_reserved_names() {
 }
 
 #[test]
+fn sanitize_download_name_caps_utf8_bytes_for_filesystem_limits() {
+    let long_vi = format!("{}.pdf", "ệ".repeat(120));
+    let safe = sanitize_download_name(&long_vi, "");
+    assert!(safe.ends_with(".pdf"), "expected .pdf suffix, got {safe}");
+    assert!(
+        safe.len() <= 255,
+        "sanitized filename exceeds 255-byte filesystem limit ({} bytes): {safe}",
+        safe.len()
+    );
+}
+
+#[test]
 fn image_dims_parses_png_and_webp_headers() {
     fn png_bytes(w: u32, h: u32) -> Vec<u8> {
         let mut v = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];

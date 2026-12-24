@@ -6,8 +6,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use zalo_domain::events::DomainEvent;
+use zalo_domain::model::call::VideoEffectsConfig;
 use zalo_media::decode::LiveVideoDecoder;
-use zalo_media::video::VideoCapture;
+use zalo_media::video::{PresetBgLoader, VideoCapture, VideoError};
 use zalo_protocol::voip::transport::MediaTransport;
 
 use crate::devices;
@@ -42,6 +43,35 @@ pub struct CaptureToPreviewParams {
     pub stop: Arc<AtomicBool>,
     pub cam_stop: Arc<AtomicBool>,
     pub fps: u32,
+    pub effects: Arc<Mutex<VideoEffectsConfig>>,
+}
+
+fn open_realtime_camera(
+    host: &dyn RtcHost,
+    device: &str,
+    fps: u32,
+    effects: Arc<Mutex<VideoEffectsConfig>>,
+) -> Result<VideoCapture, VideoError> {
+    let needs_pipeline = effects
+        .lock()
+        .map(|g| g.needs_pixel_pipeline())
+        .unwrap_or(false);
+    if needs_pipeline {
+        let seg_model = Some(host.selfie_seg_model_path());
+        let preset_loader: PresetBgLoader =
+            Arc::new(|preset| zaly_assets::backgrounds::preset_bytes(preset.id()));
+        VideoCapture::start_realtime_with_effects(
+            device,
+            640,
+            480,
+            fps,
+            effects,
+            seg_model,
+            Some(preset_loader),
+        )
+    } else {
+        VideoCapture::start_realtime(device, 640, 480, fps)
+    }
 }
 
 /// Start camera and push low-latency H.264 to transport while offloading self-preview PiP decoding.
@@ -52,12 +82,13 @@ pub fn start_capture_with_preview(
     transport: Arc<MediaTransport>,
     stop: Arc<AtomicBool>,
     fps: u32,
+    effects: Arc<Mutex<VideoEffectsConfig>>,
 ) {
     std::thread::spawn(move || {
         let cfg = host.core_config();
         let device = devices::preferred_camera_device_with_config(host.data_dir(), &cfg);
         eprintln!("[call] opening low-latency color camera: {device} (640x480 @{fps}fps)");
-        let capture = match VideoCapture::start_realtime(&device, 640, 480, fps) {
+        let capture = match open_realtime_camera(host.as_ref(), &device, fps, effects) {
             Ok(c) => c,
             Err(e) => {
                 eprintln!("[call] failed to open camera {device}: {e}");
@@ -228,12 +259,13 @@ pub fn start_capture_to_with_preview(params: CaptureToPreviewParams) {
         stop,
         cam_stop,
         fps,
+        effects,
     } = params;
     std::thread::spawn(move || {
         let cfg = host.core_config();
         let device = devices::preferred_camera_device_with_config(host.data_dir(), &cfg);
         eprintln!("[group] opening low-latency color camera: {device} (640x480 @{fps}fps)");
-        let capture = match VideoCapture::start_realtime(&device, 640, 480, fps) {
+        let capture = match open_realtime_camera(host.as_ref(), &device, fps, effects) {
             Ok(c) => c,
             Err(e) => {
                 eprintln!("[group] failed to open camera {device}: {e}");

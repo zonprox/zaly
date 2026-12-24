@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use serde_json::Value;
+use zalo_domain::model::call::VideoEffectsConfig;
 use zalo_media::screen::ScreenCapturer;
 use zalo_protocol::voip::events::parse_voip_events;
 
@@ -543,10 +544,49 @@ async fn set_camera_for_gen(
             stop: call_stop,
             cam_stop,
             fps: 20,
+            effects: mgr.video_effects.clone(),
         });
     }
     emit(host.as_ref(), mgr);
     broadcast_media(host.as_ref(), mgr).await;
+    Ok(())
+}
+
+pub fn set_noise_suppression(mgr: &GroupManager, on: bool) -> bool {
+    if let Ok(st) = mgr.lock()
+        && let Some(media) = st.media.as_ref()
+    {
+        media.set_noise_suppression(on);
+        return true;
+    }
+    false
+}
+
+pub async fn set_video_effects(
+    host: &Arc<dyn RtcHost>,
+    mgr: &Arc<GroupManager>,
+    effects: VideoEffectsConfig,
+) -> Result<(), String> {
+    let prev_pipeline = mgr
+        .video_effects
+        .lock()
+        .map(|g| g.needs_pixel_pipeline())
+        .unwrap_or(false);
+    let next_pipeline = effects.needs_pixel_pipeline();
+    if let Ok(mut guard) = mgr.video_effects.lock() {
+        *guard = effects.clone();
+    }
+    let sharing_screen = if let Ok(st) = mgr.lock() {
+        if let Some(media) = st.media.as_ref() {
+            media.set_video_effects(effects);
+        }
+        st.sharing_screen
+    } else {
+        false
+    };
+    if prev_pipeline != next_pipeline && !sharing_screen {
+        restart_camera_if_on(host, mgr).await?;
+    }
     Ok(())
 }
 
@@ -558,14 +598,14 @@ pub async fn restart_camera_if_on(
         let st = mgr.lock()?;
         let active_call =
             st.media.is_some() || st.call.is_some() || (st.ring.is_some() && st.phase == "calling");
-        if !(st.cam_on && active_call) {
+        if !(st.cam_on && !st.sharing_screen && active_call) {
             return Ok(());
         }
         st.generation
     };
     {
         let mut st = mgr.lock()?;
-        if st.generation != generation {
+        if st.generation != generation || st.sharing_screen {
             return Ok(());
         }
         if let Some(old) = st.cam_stop.take() {

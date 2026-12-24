@@ -155,11 +155,16 @@ pub(super) fn render_sender_header(
 
 pub(super) fn render_hover_toolbar(
     idx: usize,
-    album_count: usize,
+    album_run: Vec<usize>,
     compact: bool,
     lang: Lang,
     pal: Palette,
 ) -> AnyElement {
+    let album_count = if album_run.len() > 1 {
+        album_run.len()
+    } else {
+        0
+    };
     let btn_sz = if compact { 22.0 } else { 24.0 };
     let ico_sz = if compact { 12.5 } else { 13.5 };
 
@@ -215,7 +220,11 @@ pub(super) fn render_hover_toolbar(
             t(lang, "Chuyển tiếp", "Forward"),
             IconKind::Forward,
             Box::new(move |_, _, cx| {
-                actions::message::open_forward_for_msg(idx, cx);
+                if album_run.len() > 1 {
+                    actions::message::open_forward_for_indices(&album_run, cx);
+                } else {
+                    actions::message::open_forward_for_msg(idx, cx);
+                }
             }),
         ))
         .child(tool_btn(

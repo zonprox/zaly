@@ -332,7 +332,15 @@ fn save_album_into_target(
                     reveal_in_folder(&dir_str);
                 });
             }
-            Ok(Err(err)) => toast_async_if_guard(&reg, &guard, err, true, cx),
+            Ok(Err(err)) => {
+                toast_async_if_guard(
+                    &reg,
+                    &guard,
+                    crate::actions::media::map_media_download_error(err, lang),
+                    true,
+                    cx,
+                );
+            }
             Err(err) => toast_async_if_guard(&reg, &guard, err.to_string(), true, cx),
         }
     })
@@ -581,7 +589,15 @@ fn extract_folder_from_msg(
                     });
                 });
             }
-            Ok(Err(err)) => toast_async_if_guard(&reg, &guard, err, true, cx),
+            Ok(Err(err)) => {
+                toast_async_if_guard(
+                    &reg,
+                    &guard,
+                    crate::actions::media::map_media_download_error(err, lang),
+                    true,
+                    cx,
+                );
+            }
             Err(err) => toast_async_if_guard(&reg, &guard, err.to_string(), true, cx),
         }
     })

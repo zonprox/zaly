@@ -5,6 +5,7 @@ pub mod helpers;
 pub mod history;
 pub mod moderation;
 pub mod moderation_pin;
+pub mod moderation_thread;
 pub mod pins;
 pub mod reactions;
 pub mod receipts;
@@ -539,6 +540,10 @@ impl<'a> MessagingService<'a> {
 
     pub async fn delete_conversation(&self, tid: &str) -> Result<(), String> {
         moderation::delete_conversation(self.ctx, tid).await
+    }
+
+    pub async fn delete_conversation_after_leave(&self, gid: &str) -> Result<(), String> {
+        moderation::delete_conversation_after_leave(self.ctx, gid).await
     }
 
     pub async fn set_alias(&self, uid: &str, alias: &str) -> Result<(), String> {

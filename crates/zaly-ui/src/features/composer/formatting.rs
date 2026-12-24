@@ -3,7 +3,8 @@
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Entity, FontStyle, FontWeight, HighlightStyle,
-    MouseButton, SharedString, StrikethroughStyle, UnderlineStyle, WeakEntity, Window, div, px,
+    KeyDownEvent, MouseButton, SharedString, StrikethroughStyle, UnderlineStyle, WeakEntity,
+    Window, div, px,
 };
 use gpui_component::input::{RopeExt as _, TextDecoration, TextareaState};
 use gpui_component::tooltip::Tooltip;
@@ -14,6 +15,7 @@ use zaly_state::{AppRegistry, ComposerFmt, FmtOp, actions, runtime};
 
 use crate::design::theme::{Palette, color_from_rgb, palette_of};
 
+use super::is_composer_send_locked_with_cache;
 use super::view::ComposerView;
 
 type ClickHandler = Box<dyn Fn(&mut Window, &mut App)>;
@@ -600,12 +602,19 @@ impl ComposerView {
                                 s.focus(window, cx);
                                 s.value().to_string()
                             });
-                            AppRegistry::cloned(cx).composer.update(cx, |c, cx| {
-                                let prev = std::mem::replace(&mut c.draft, updated);
-                                c.composer_fmt.sync_text_edit(&prev, &c.draft);
-                                cx.notify();
-                            });
-                            sync_editor_decorations(&this.draft_input, cx);
+                            let (plain, has_spans) =
+                                AppRegistry::cloned(cx).composer.update(cx, |c, cx| {
+                                    let prev = std::mem::replace(&mut c.draft, updated);
+                                    let plain = c.composer_fmt.is_plain_text_mode();
+                                    if !plain {
+                                        c.composer_fmt.sync_text_edit(&prev, &c.draft);
+                                    }
+                                    cx.notify();
+                                    (plain, !c.composer_fmt.spans.is_empty())
+                                });
+                            if !plain && has_spans {
+                                sync_editor_decorations(&this.draft_input, cx);
+                            }
                         }))
                         .child(sym),
                 );
@@ -614,6 +623,170 @@ impl ComposerView {
         }
 
         wrap.into_any_element()
+    }
+
+    pub(super) fn handle_capture_key_down(
+        &mut self,
+        ev: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.draft_input.read(cx).is_composing() {
+            return;
+        }
+        let mods = &ev.keystroke.modifiers;
+        let ctrl = mods.control || mods.platform;
+        let key = ev.keystroke.key.as_str();
+
+        if key.eq_ignore_ascii_case("escape") {
+            if self.contact_card_open {
+                self.close_contact_card_modal(cx);
+                cx.stop_propagation();
+                return;
+            }
+            if self.attach_menu_open || self.screenshot_menu_open {
+                self.attach_menu_open = false;
+                self.screenshot_menu_open = false;
+                cx.notify();
+                cx.stop_propagation();
+                return;
+            }
+            let reg = AppRegistry::cloned(cx);
+            if reg.picker.read(cx).sticker_open {
+                reg.picker.update(cx, |p, cx| {
+                    p.sticker_open = false;
+                    cx.notify();
+                });
+                cx.stop_propagation();
+                return;
+            }
+            if !self.emoji_suggestions.is_empty() {
+                self.emoji_suggest_start = None;
+                self.emoji_suggestions.clear();
+                cx.notify();
+                cx.stop_propagation();
+                return;
+            }
+        }
+
+        let (send_locked, send_on_enter, is_group_now, fmt_open_now) = {
+            let reg = AppRegistry::get(cx);
+            let conv = reg.conversation.read(cx);
+            let info = reg.info.read(cx);
+            let sess = reg.session.read(cx);
+            let sett = reg.settings.read(cx);
+            let grp = conv.active_thread().is_some_and(|t| t.group);
+            let tid = conv.active.as_deref();
+            (
+                is_composer_send_locked_with_cache(
+                    grp,
+                    tid,
+                    &info.group_info,
+                    tid.and_then(|t| info.group_info_cache.get(t)),
+                    sess.effective_uid(),
+                ),
+                sett.shell_settings.send_on_enter,
+                grp,
+                reg.composer.read(cx).composer_fmt_open,
+            )
+        };
+        if send_locked {
+            cx.stop_propagation();
+            return;
+        }
+
+        if !ctrl && !mods.alt {
+            let mut mention_open = false;
+            if is_group_now {
+                let reg = AppRegistry::get(cx);
+                let draft = self.draft_input.read(cx).value().to_string();
+                let members = reg.info.read(cx).group_info.members.clone();
+                let aliases = reg.social.read(cx).aliases.clone();
+                if let Some((at_pos, cands)) =
+                    self.resolve_mention_candidates(is_group_now, &draft, &members, &aliases)
+                {
+                    mention_open = true;
+                    let len = cands.len();
+                    if key.eq_ignore_ascii_case("down") {
+                        self.mention_sel_idx = (self.mention_sel_idx + 1) % len;
+                        cx.notify();
+                        cx.stop_propagation();
+                        return;
+                    }
+                    if key.eq_ignore_ascii_case("up") {
+                        self.mention_sel_idx = if self.mention_sel_idx == 0 {
+                            len - 1
+                        } else {
+                            self.mention_sel_idx - 1
+                        };
+                        cx.notify();
+                        cx.stop_propagation();
+                        return;
+                    }
+                    if key.eq_ignore_ascii_case("tab") {
+                        let chosen = &cands[self.mention_sel_idx.min(len - 1)];
+                        let base = if at_pos <= draft.len() && draft.is_char_boundary(at_pos) {
+                            &draft[..at_pos]
+                        } else {
+                            draft.as_str()
+                        };
+                        let next = format!("{base}@{} ", chosen.name);
+                        self.set_draft_and_focus(next, window, cx);
+                        cx.stop_propagation();
+                        return;
+                    }
+                    if key.eq_ignore_ascii_case("escape") {
+                        self.mention_dismissed_at = Some(at_pos);
+                        cx.notify();
+                        cx.stop_propagation();
+                        return;
+                    }
+                }
+            }
+            if key.eq_ignore_ascii_case("tab")
+                && self.indent_fmt_list(if mods.shift { -1 } else { 1 }, window, cx)
+            {
+                cx.stop_propagation();
+                return;
+            }
+            if (key.eq_ignore_ascii_case("enter") || key.eq_ignore_ascii_case("return"))
+                && (mods.shift || (!send_on_enter && !mention_open))
+                && self.continue_fmt_list_newline(window, cx)
+            {
+                cx.stop_propagation();
+                return;
+            }
+        }
+
+        if ctrl && !mods.alt && !mods.shift {
+            if key.eq_ignore_ascii_case("b") {
+                cx.stop_propagation();
+                actions::chat_draft::set_composer_fmt_open(true, cx);
+                Self::apply_fmt_op(&self.draft_input, FmtOp::ToggleBold, cx);
+            } else if key.eq_ignore_ascii_case("i") {
+                cx.stop_propagation();
+                actions::chat_draft::set_composer_fmt_open(true, cx);
+                Self::apply_fmt_op(&self.draft_input, FmtOp::ToggleItalic, cx);
+            } else if key.eq_ignore_ascii_case("u") {
+                cx.stop_propagation();
+                actions::chat_draft::set_composer_fmt_open(true, cx);
+                Self::apply_fmt_op(&self.draft_input, FmtOp::ToggleUnderline, cx);
+            }
+        }
+        if fmt_open_now
+            && !ctrl
+            && !mods.alt
+            && matches!(
+                key.to_ascii_lowercase().as_str(),
+                "left" | "right" | "up" | "down" | "home" | "end"
+            )
+        {
+            cx.spawn(async move |this, cx| {
+                let _ = this.update(cx, |_, cx| cx.notify());
+            })
+            .detach();
+        }
+        let _ = window;
     }
 }
 
@@ -699,4 +872,35 @@ pub(super) fn handle_composer_paste(
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use zaly_state::{ComposerFmt, FmtOp, actions};
+
+    #[test]
+    fn plain_text_ime_bypass_skips_sync_when_unformatted_and_guards_vietnamese_bursts() {
+        let mut fmt = ComposerFmt::default();
+        assert!(fmt.is_plain_text_mode());
+        assert!(!fmt.has_rich_content());
+        assert!(fmt.typing_style().is_empty());
+
+        // Vietnamese diacritic text and synthetic-Backspace intermediate tokens must not trigger
+        // instant shortcode conversion.
+        assert!(!actions::chat_draft::allows_instant_shortcode_trailing(
+            "cườ"
+        ));
+        assert!(!actions::chat_draft::allows_instant_shortcode_trailing(
+            "tieng"
+        ));
+        assert!(actions::chat_draft::allows_instant_shortcode_trailing(
+            "hi :)"
+        ));
+        assert_eq!(actions::chat_draft::IME_BURST_GUARD_MS, 80);
+
+        // Enabling bold typing style exits plain-text mode.
+        fmt.apply_op_to_range("", 0..0, FmtOp::ToggleBold);
+        assert!(!fmt.is_plain_text_mode());
+        assert!(!fmt.typing_style().is_empty());
+    }
 }

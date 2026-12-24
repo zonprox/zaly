@@ -9,6 +9,7 @@ use std::thread;
 
 use super::VideoError;
 use super::annexb::AnnexBParser;
+pub use super::capture_effects::{RawCameraKiller, RawCameraStream};
 
 /// Resolve `ffmpeg` / `ffprobe` executable path (preferring the binary next to `current_exe()`
 /// for bundled Windows/macOS builds, then falling back to system `PATH`).
@@ -144,6 +145,23 @@ pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,format=yuv420p{}",
     }
 }
 
+/// Build OS-compatible `ffmpeg` raw RGB24 camera input args + scale/pad/format filter.
+pub fn raw_camera_input_and_filter_args(
+    os: &str,
+    device: &str,
+    width: u32,
+    height: u32,
+    mac_pix_fmt: Option<&str>,
+) -> (Vec<String>, String) {
+    let (in_args, _) =
+        camera_input_and_filter_args_with_pixfmt(os, device, width, height, true, mac_pix_fmt);
+    let vf = format!(
+        "scale={width}:{height}:force_original_aspect_ratio=decrease,\
+pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,format=rgb24,setpts=PTS-STARTPTS"
+    );
+    (in_args, vf)
+}
+
 #[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
 fn clear_cloexec_pre_exec(cmd: &mut Command, raw_fd: std::os::unix::io::RawFd) {
@@ -165,8 +183,9 @@ fn clear_cloexec_pre_exec(cmd: &mut Command, raw_fd: std::os::unix::io::RawFd) {
 pub struct VideoCapture {
     /// H.264 NAL units (with Annex-B start codes).
     pub nals: Receiver<Vec<u8>>,
-    stop: Arc<AtomicBool>,
-    child: Arc<Mutex<Option<Child>>>,
+    pub(crate) stop: Arc<AtomicBool>,
+    pub(crate) child: Arc<Mutex<Option<Child>>>,
+    pub(crate) aux_child: Arc<Mutex<Option<Child>>>,
 }
 
 impl VideoCapture {
@@ -354,7 +373,7 @@ impl VideoCapture {
     }
 
     #[cfg(target_os = "macos")]
-    fn start_macos_with_pixfmt_fallback<F>(
+    pub(crate) fn start_macos_with_pixfmt_fallback<F>(
         mut spawn_fn: F,
         label: &str,
         channel_cap: usize,
@@ -657,7 +676,7 @@ impl VideoCapture {
         Self::from_spawned_h264_child(c, "ffmpeg avfoundation", 16, 8192)
     }
 
-    fn from_spawned_h264_child(
+    pub(crate) fn from_spawned_h264_child(
         mut c: Child,
         label: &str,
         channel_cap: usize,
@@ -670,6 +689,7 @@ impl VideoCapture {
         let stop = Arc::new(AtomicBool::new(false));
         let (tx, rx) = sync_channel::<Vec<u8>>(channel_cap);
         let child = Arc::new(Mutex::new(Some(c)));
+        let aux_child = Arc::new(Mutex::new(None));
         let stop2 = stop.clone();
         thread::spawn(move || {
             let mut parser = AnnexBParser::new();
@@ -698,11 +718,21 @@ impl VideoCapture {
             nals: rx,
             stop,
             child,
+            aux_child,
         })
     }
 
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Relaxed);
+        if let Some(mut c) = self
+            .aux_child
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
         if let Some(mut c) = self.child.lock().unwrap_or_else(|e| e.into_inner()).take() {
             let _ = c.kill();
             let _ = c.wait();
@@ -787,5 +817,14 @@ mod tests {
                 "0:none"
             ]
         );
+
+        let (raw_lin, raw_vf) =
+            raw_camera_input_and_filter_args("linux", "/dev/video0", 640, 480, None);
+        assert_eq!(
+            raw_lin,
+            vec!["-f", "v4l2", "-video_size", "640x480", "-i", "/dev/video0"]
+        );
+        assert!(raw_vf.contains("format=rgb24"));
+        assert!(raw_vf.contains("scale=640:480"));
     }
 }

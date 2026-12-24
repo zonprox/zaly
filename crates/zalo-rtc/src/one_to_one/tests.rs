@@ -706,3 +706,44 @@ async fn one_to_one_controls_enforce_csprng_sender_uid_and_non_overwrite() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn one_to_one_noise_suppression_and_video_effects_commands_queue_cleanly() {
+    use zalo_domain::model::call::{VideoEffectsConfig, VideoFilter, VirtualBgMode};
+
+    let mgr = Arc::new(CallManager::default());
+    assert!(!crate::one_to_one::set_noise_suppression(&mgr, false));
+    assert!(!crate::one_to_one::set_video_effects(
+        &mgr,
+        VideoEffectsConfig::default()
+    ));
+
+    let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+    {
+        let mut cur = mgr.current.lock().unwrap();
+        *cur = Some(ActiveCall {
+            call_id: 777,
+            peer_uid: "u1".into(),
+            cmd: cmd_tx,
+            muted: Arc::new(AtomicBool::new(false)),
+            cancel: Arc::new(AtomicBool::new(false)),
+        });
+    }
+    assert!(crate::one_to_one::set_noise_suppression(&mgr, false));
+    let fx = VideoEffectsConfig {
+        mirror: false,
+        filter: VideoFilter::Warm,
+        virtual_bg: VirtualBgMode::BlurLight,
+        custom_bg_path: None,
+    };
+    assert!(crate::one_to_one::set_video_effects(&mgr, fx.clone()));
+
+    assert!(matches!(
+        cmd_rx.try_recv(),
+        Ok(Cmd::SetNoiseSuppression(false))
+    ));
+    match cmd_rx.try_recv() {
+        Ok(Cmd::SetVideoEffects(got)) => assert_eq!(got, fx),
+        other => panic!("expected SetVideoEffects, got {}", other.is_ok()),
+    }
+}

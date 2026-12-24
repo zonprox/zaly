@@ -143,6 +143,7 @@ pub(super) fn render_bubble_body(
             return render_photo_album(
                 PhotoAlbumProps {
                     photos: &photos,
+                    run,
                     member_index: props.member_index,
                     msg_idx: idx,
                     bubble_max_w,

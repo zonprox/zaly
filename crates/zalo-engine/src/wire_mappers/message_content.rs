@@ -730,6 +730,43 @@ pub(super) fn decode_recalled_envelope(
     }
 }
 
+/// Return `true` when `raw` is empty or a known localized generic placeholder label
+/// (so filenames beginning with `[...]` such as `[Invoice] report.v2.final.pdf` are preserved).
+pub(crate) fn is_placeholder_file_label(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    matches!(
+        trimmed.to_ascii_lowercase().as_str(),
+        "[tệp]"
+            | "[tập tin]"
+            | "[file]"
+            | "[ảnh]"
+            | "[hình ảnh]"
+            | "[photo]"
+            | "[image]"
+            | "[video]"
+            | "[gif]"
+            | "[sticker]"
+            | "[tin nhắn]"
+            | "[message]"
+            | "[tin nhắn thoại]"
+            | "[voice]"
+            | "[audio]"
+            | "[danh thiếp]"
+            | "[liên kết]"
+            | "[link]"
+            | "[vị trí]"
+            | "[location]"
+            | "[hình vẽ]"
+            | "[cuộc gọi]"
+            | "[call]"
+            | "[attachment]"
+            | "[đính kèm]"
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -7,7 +7,9 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use zalo_domain::events::DomainEvent;
 use zalo_domain::i18n::{Lang, t};
-use zalo_domain::model::call::{GroupCallMember, GroupCallSnapshot, GroupCallState};
+use zalo_domain::model::call::{
+    GroupCallMember, GroupCallSnapshot, GroupCallState, VideoEffectsConfig,
+};
 use zalo_media::screen::PortalCastSession;
 
 use crate::frame_hub::FrameHub;
@@ -47,6 +49,7 @@ pub struct GroupManager {
     pub(crate) stats: Arc<GroupCallStats>,
     pub(crate) inner: Mutex<Inner>,
     pub(crate) generation: AtomicU64,
+    pub(crate) video_effects: Arc<Mutex<VideoEffectsConfig>>,
 }
 
 impl Default for GroupManager {
@@ -62,6 +65,7 @@ impl GroupManager {
             stats: Arc::new(GroupCallStats::new()),
             inner: Mutex::new(Inner::default()),
             generation: AtomicU64::new(0),
+            video_effects: Arc::new(Mutex::new(VideoEffectsConfig::default())),
         }
     }
 
