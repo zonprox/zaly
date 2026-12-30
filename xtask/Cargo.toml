@@ -1,0 +1,25 @@
+[package]
+name = "xtask"
+version.workspace = true
+edition.workspace = true
+description = "Pure-Rust workspace automation, packaging, signing, and architecture audit CLI for Zaly (Muối)."
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+base64.workspace = true
+hex.workspace = true
+image = { workspace = true, features = ["png"] }
+resvg.workspace = true
+ring.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+time.workspace = true
+usvg.workspace = true
+
+[lints]
+workspace = true

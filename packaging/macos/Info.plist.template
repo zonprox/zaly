@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>Zaly</string>
+  <key>CFBundleDisplayName</key><string>Zaly</string>
+  <key>CFBundleIdentifier</key><string>vn.muoi.zaly</string>
+  <key>CFBundleExecutable</key><string>zaly</string>
+  <key>CFBundleIconFile</key><string>Zaly</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>__VERSION__</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSMicrophoneUsageDescription</key><string>Zaly uses your microphone for 1-1 and group calls.</string>
+  <key>NSCameraUsageDescription</key><string>Zaly uses your camera for video calls.</string>
+</dict>
+</plist>

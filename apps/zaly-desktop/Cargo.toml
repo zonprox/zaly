@@ -1,0 +1,77 @@
+[package]
+name = "zaly"
+version.workspace = true
+edition.workspace = true
+description = "Zaly — native GPU-accelerated desktop client for Zalo by Muối"
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "zaly"
+path = "src/main.rs"
+
+[dependencies]
+zaly-ui.workspace = true
+zaly-state.workspace = true
+zaly-platform.workspace = true
+zaly-assets.workspace = true
+zalo-engine.workspace = true
+zalo-domain.workspace = true
+mimalloc.workspace = true
+gpui.workspace = true
+gpui-component.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "time"] }
+serde_json.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+image = { workspace = true, features = ["png"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gpui_platform = { workspace = true, features = ["wayland", "x11"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+gpui_platform = { workspace = true, features = ["font-kit"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+gpui_platform.workspace = true
+
+[build-dependencies]
+embed-resource.workspace = true
+
+[package.metadata.deb]
+name = "zaly"
+maintainer = "Muối"
+section = "net"
+priority = "optional"
+depends = "$auto, libvulkan1, libwayland-client0, libxkbcommon0"
+recommends = "ffmpeg"
+extended-description = """\
+Zaly (a product by Muối) is a native GPU-accelerated Rust desktop client for Zalo built with GPUI, \
+supporting smooth native rendering, 1-1 & group audio/video calls, sync-v2 history, \
+ZStyle/RTF messages, interactive polls, and floating incoming call alerts."""
+assets = [
+    ["target/release/zaly", "usr/bin/zaly", "755"],
+    ["../../packaging/linux/zaly.desktop", "usr/share/applications/zaly.desktop", "644"],
+    ["../../packaging/linux/vn.muoi.zaly.metainfo.xml", "usr/share/metainfo/vn.muoi.zaly.metainfo.xml", "644"],
+    ["../../assets/branding/zaly.png", "usr/share/icons/hicolor/256x256/apps/zaly.png", "644"],
+]
+
+[package.metadata.generate-rpm]
+assets = [
+    { source = "target/release/zaly", dest = "/usr/bin/zaly", mode = "755" },
+    { source = "packaging/linux/zaly.desktop", dest = "/usr/share/applications/zaly.desktop", mode = "644" },
+    { source = "packaging/linux/vn.muoi.zaly.metainfo.xml", dest = "/usr/share/metainfo/vn.muoi.zaly.metainfo.xml", mode = "644" },
+    { source = "assets/branding/zaly.png", dest = "/usr/share/icons/hicolor/256x256/apps/zaly.png", mode = "644" },
+]
+
+[package.metadata.generate-rpm.requires]
+vulkan-loader = "*"
+libxkbcommon = "*"
+
+[package.metadata.generate-rpm.recommends]
+ffmpeg-free = "*"
+
+[lints]
+workspace = true

@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security Vulnerability (Private Report)
+    url: https://github.com/zonprox/zaly/security/advisories/new
+    about: Report encryption, session, or auto-updater vulnerabilities privately without opening a public issue.
+  - name: Documentation & Architecture
+    url: https://github.com/zonprox/zaly/blob/main/docs/ARCHITECTURE.md
+    about: Review Zaly's architecture, workspace layers, and engineering invariants.

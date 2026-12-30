@@ -1,0 +1,12 @@
+[package]
+name = "zaly-assets"
+version.workspace = true
+edition.workspace = true
+description = "Single embedded and bundled static asset registry for Zaly (Muối)."
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

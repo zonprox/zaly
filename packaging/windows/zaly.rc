@@ -1,0 +1,37 @@
+#pragma code_page(65001)
+#include <winver.h>
+#include "zaly_version.h"
+
+// Application icon (`gpui-platform` embeds the built-in RT_MANIFEST with
+// SegmentHeap, PerMonitorV2, and asInvoker — do NOT add RT_MANIFEST here
+// or link.exe will fail with CVT1100: duplicate resource type:MANIFEST).
+1 ICON "../../assets/branding/zaly.ico"
+
+1 VERSIONINFO
+FILEVERSION     ZALY_VER_MAJOR,ZALY_VER_MINOR,ZALY_VER_PATCH,0
+PRODUCTVERSION  ZALY_VER_MAJOR,ZALY_VER_MINOR,ZALY_VER_PATCH,0
+FILEFLAGSMASK   VS_FFI_FILEFLAGSMASK
+FILEFLAGS       0x0L
+FILEOS          VOS_NT_WINDOWS32
+FILETYPE        VFT_APP
+FILESUBTYPE     VFT2_UNKNOWN
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName",      "Muối"
+            VALUE "FileDescription",  "Zaly Desktop Client"
+            VALUE "FileVersion",      ZALY_VER_STR
+            VALUE "InternalName",     "zaly"
+            VALUE "LegalCopyright",   "GPL-3.0-only"
+            VALUE "OriginalFilename", "zaly.exe"
+            VALUE "ProductName",      "Zaly"
+            VALUE "ProductVersion",   ZALY_VER_STR
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

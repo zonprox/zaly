@@ -1,0 +1,96 @@
+# ==============================================================================
+# Rust / Cargo build outputs
+# ==============================================================================
+**/target/
+**/*.rs.bk
+*.pdb
+crates/*/Cargo.lock
+apps/*/Cargo.lock
+xtask/Cargo.lock
+
+# ==============================================================================
+# Release, packaging & distribution artifacts
+# ==============================================================================
+/dist/
+/release-assets/
+*.AppDir/
+*.AppImage
+*.deb
+*.rpm
+*.dmg
+*.pkg
+*.exe
+*.msi
+*.zip
+*.tar.gz
+*.tgz
+*.zst
+latest.json
+SHA256SUMS.txt
+
+# ==============================================================================
+# Local runtime data, databases, logs, secrets & signing keys
+# ==============================================================================
+session.json
+shell-settings.json
+window-state.json
+media_rotations.json
+za-setup.json
+zcall-devices.json
+zaly-packs.json
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.sqlite-*
+*.log
+*.log.*
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+updater-key*
+accounts/
+updates/
+
+# ==============================================================================
+# Local AI agent scratch & machine-local rules
+# (Public AGENTS.md and .agents/rules/*.md remain tracked)
+# ==============================================================================
+.projectmem/
+.agents/teamwork/
+*.local.md
+
+# ==============================================================================
+# OS, editor & IDE metadata
+# ==============================================================================
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+.vscode/
+.idea/
+*.iml
+*.swp
+*.swo
+*.swn
+*.bak
+*.orig
+*.tmp
+*~
+
+# ==============================================================================
+# Auxiliary tooling caches
+# ==============================================================================
+__pycache__/
+*.py[cod]
+.pytest_cache/
+node_modules/
+.cache/
