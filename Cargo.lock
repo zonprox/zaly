@@ -1944,6 +1944,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c6e8948ce679d00a02a94739ea185595dca7118ed04feb991127e443bd3d761f"
 
 [[package]]
+name = "fast_image_resize"
+version = "6.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f056f6b866ac980e0ebf973c6579170fa03285cb79d448435bd4d8fa2a74b511"
+dependencies = [
+ "cfg-if",
+ "document-features",
+ "num-traits",
+ "thiserror 2.0.27",
+]
+
+[[package]]
 name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9982,7 +9994,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "base64",
@@ -10051,7 +10063,7 @@ dependencies = [
 
 [[package]]
 name = "zalo-content"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64",
  "calamine",
@@ -10068,7 +10080,7 @@ dependencies = [
 
 [[package]]
 name = "zalo-domain"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -10077,7 +10089,7 @@ dependencies = [
 
 [[package]]
 name = "zalo-engine"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64",
  "image",
@@ -10101,10 +10113,11 @@ dependencies = [
 
 [[package]]
 name = "zalo-media"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "cpal",
  "fabric_av1",
+ "fast_image_resize",
  "futures-lite",
  "hayro",
  "image",
@@ -10129,11 +10142,13 @@ dependencies = [
  "vp8-decoder",
  "zalo-domain",
  "zbus 6.11.0",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
 name = "zalo-protocol"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -10167,7 +10182,7 @@ dependencies = [
 
 [[package]]
 name = "zalo-rtc"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64",
  "rand 0.10.5",
@@ -10182,7 +10197,7 @@ dependencies = [
 
 [[package]]
 name = "zalo-storage"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -10201,7 +10216,7 @@ dependencies = [
 
 [[package]]
 name = "zaly"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "embed-resource",
  "gpui",
@@ -10223,11 +10238,11 @@ dependencies = [
 
 [[package]]
 name = "zaly-assets"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "zaly-platform"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64",
  "block2 0.6.2",
@@ -10260,7 +10275,7 @@ dependencies = [
 
 [[package]]
 name = "zaly-state"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "arboard",
  "cpal",
@@ -10285,7 +10300,7 @@ dependencies = [
 
 [[package]]
 name = "zaly-ui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "gpui",
  "gpui-component",

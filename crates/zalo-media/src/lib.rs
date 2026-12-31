@@ -30,6 +30,10 @@ pub use audio::{
 };
 pub use decode::{DecodedFrame, LiveVideoDecoder, ZaloMediaPipelinePort};
 pub use error::MediaError;
+pub use image::processing::{
+    encode_jpeg_bytes, image_has_transparency, resize_and_center_crop_rgba, resize_simd,
+    resize_thumbnail_exact_simd,
+};
 pub use image::{
     ZaloImageCodec, crop_avatar_jpeg_from_bytes, decode_image_bytes, decode_image_path,
     encode_fast_png_bytes, image_dimensions_from_bytes, image_dimensions_from_path,

@@ -205,6 +205,9 @@ enum NotifJob {
         on_action: NotificationEventSink,
     },
     CloseIncomingCall,
+    DismissReadThreads {
+        thread_ids: Vec<String>,
+    },
 }
 
 /// Instance-owned notification state and bounded dispatch coordinator (zero global statics).
@@ -317,6 +320,16 @@ impl NotificationService {
     pub fn close_incoming_call_notification(&self) {
         self.enqueue_job(NotifJob::CloseIncomingCall);
     }
+
+    /// Dismiss pending and delivered desktop notifications for read threads on the worker thread.
+    pub fn dismiss_read_threads(&self, thread_ids: &[String]) {
+        if thread_ids.is_empty() {
+            return;
+        }
+        self.enqueue_job(NotifJob::DismissReadThreads {
+            thread_ids: thread_ids.to_vec(),
+        });
+    }
 }
 
 fn run_notification_worker(rx: mpsc::Receiver<NotifJob>) {
@@ -360,6 +373,12 @@ fn run_notification_worker(rx: mpsc::Receiver<NotifJob>) {
                 macos::close_incoming_call();
                 #[cfg(target_os = "windows")]
                 windows::close_incoming_call();
+            }
+            NotifJob::DismissReadThreads { thread_ids } => {
+                #[cfg(target_os = "macos")]
+                macos::dismiss_read_threads(&thread_ids);
+                #[cfg(not(target_os = "macos"))]
+                let _ = thread_ids;
             }
         }
     }
@@ -903,5 +922,14 @@ mod tests {
             escape_freedesktop_markup("Tom & Jerry <a href=\"https://evil\">click</a>"),
             "Tom &amp; Jerry &lt;a href=\"https://evil\"&gt;click&lt;/a&gt;"
         );
+    }
+
+    #[test]
+    fn dismiss_read_threads_handles_empty_and_non_empty_slices() {
+        let svc = NotificationService::new();
+        svc.dismiss_read_threads(&[]);
+        assert!(svc.worker_tx.lock().unwrap().is_none());
+        svc.dismiss_read_threads(&["thread_a".into(), "thread_b".into()]);
+        assert!(svc.worker_tx.lock().unwrap().is_some());
     }
 }

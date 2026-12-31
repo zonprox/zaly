@@ -1,6 +1,6 @@
 //! Shell preferences, window geometry, display metrics, and auto-updater models.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -155,6 +155,13 @@ impl Default for AntiRecallPolicy {
     }
 }
 
+/// Default docked width (logical px) for the right-side conversation Info Panel.
+pub const INFO_PANEL_DEFAULT_W: f32 = 304.0;
+/// Minimum resizable width (logical px) for the right-side conversation Info Panel.
+pub const INFO_PANEL_MIN_W: f32 = 260.0;
+/// Maximum resizable width (logical px) for the right-side conversation Info Panel.
+pub const INFO_PANEL_MAX_W: f32 = 640.0;
+
 /// Allowed UI text zoom presets in percent (`80%`..`200%`, with `100` = default 1:1 Apple macOS scale).
 pub const UI_SCALE_PRESETS: &[u16] = &[80, 90, 100, 110, 125, 150, 200];
 
@@ -290,6 +297,7 @@ pub struct ShellSettings {
     pub minimize_to_tray: bool,
     pub start_minimized: bool,
     pub sidebar_collapsed: bool,
+    pub info_panel_width: f32,
     pub dock_reveal_mode: DockRevealMode,
     pub dock_pill_y_ratio: f32,
     pub composer_fmt_open: bool,
@@ -318,6 +326,8 @@ pub struct ShellSettings {
     pub quick_react_default: String,
     pub quick_react_bar: Vec<String>,
     pub download_dir: String,
+    pub last_download_dir: String,
+    pub auto_download_threads: BTreeSet<String>,
     pub anti_recall_enabled: bool,
     pub anti_recall_show_inline: bool,
     pub anti_recall_prefetch_media: bool,
@@ -359,6 +369,7 @@ impl Default for ShellSettings {
             minimize_to_tray: true,
             start_minimized: false,
             sidebar_collapsed: false,
+            info_panel_width: INFO_PANEL_DEFAULT_W,
             dock_reveal_mode: DockRevealMode::Click,
             dock_pill_y_ratio: 0.45,
             composer_fmt_open: false,
@@ -387,6 +398,8 @@ impl Default for ShellSettings {
             quick_react_default: "/-heart".to_string(),
             quick_react_bar: default_quick_react_bar(),
             download_dir: String::new(),
+            last_download_dir: String::new(),
+            auto_download_threads: BTreeSet::new(),
             anti_recall_enabled: true,
             anti_recall_show_inline: true,
             anti_recall_prefetch_media: true,
@@ -430,6 +443,7 @@ pub struct ShellSettingsPatch {
     pub minimize_to_tray: Option<bool>,
     pub start_minimized: Option<bool>,
     pub sidebar_collapsed: Option<bool>,
+    pub info_panel_width: Option<f32>,
     pub dock_reveal_mode: Option<DockRevealMode>,
     pub dock_pill_y_ratio: Option<f32>,
     pub composer_fmt_open: Option<bool>,
@@ -458,6 +472,9 @@ pub struct ShellSettingsPatch {
     pub quick_react_default: Option<String>,
     pub quick_react_bar: Option<Vec<String>>,
     pub download_dir: Option<String>,
+    pub last_download_dir: Option<String>,
+    pub auto_download_threads: Option<BTreeSet<String>>,
+    pub toggle_auto_download_thread: Option<(String, bool)>,
     pub anti_recall_enabled: Option<bool>,
     pub anti_recall_show_inline: Option<bool>,
     pub anti_recall_prefetch_media: Option<bool>,
@@ -541,37 +558,60 @@ impl ShellSettings {
     /// Apply a typed settings patch while enforcing allowlists and length/path invariants.
     pub fn apply_patch(&self, patch: &ShellSettingsPatch) -> Self {
         let mut out = self.clone();
-        if let Some(v) = patch.send_on_enter {
-            out.send_on_enter = v;
+        macro_rules! copy_opt {
+            ($($field:ident),+ $(,)?) => {
+                $(if let Some(v) = patch.$field {
+                    out.$field = v;
+                })+
+            };
         }
-        if let Some(v) = patch.notifications {
-            out.notifications = v;
-        }
-        if let Some(v) = patch.notify_hide_preview {
-            out.notify_hide_preview = v;
-        }
-        if let Some(v) = patch.notify_when_focused {
-            out.notify_when_focused = v;
-        }
-        if let Some(v) = patch.minimize_to_tray {
-            out.minimize_to_tray = v;
-        }
-        if let Some(v) = patch.start_minimized {
-            out.start_minimized = v;
-        }
-        if let Some(v) = patch.sidebar_collapsed {
-            out.sidebar_collapsed = v;
-        }
-        if let Some(v) = patch.dock_reveal_mode {
-            out.dock_reveal_mode = v;
+        copy_opt!(
+            send_on_enter,
+            notifications,
+            notify_hide_preview,
+            notify_when_focused,
+            minimize_to_tray,
+            start_minimized,
+            sidebar_collapsed,
+            dock_reveal_mode,
+            composer_fmt_open,
+            autostart,
+            auto_check_updates,
+            cap_60fps,
+            sound,
+            sound_in_active_chat,
+            pin_strangers_group,
+            hide_typing,
+            hide_delivered,
+            hide_seen,
+            privacy_hide_preview,
+            privacy_hide_chat_content,
+            privacy_hide_avatars,
+            privacy_hide_names,
+            privacy_hide_info_panel,
+            quick_reply_enabled,
+            window_translucency,
+            high_contrast,
+            reduce_motion,
+            anti_recall_enabled,
+            anti_recall_show_inline,
+            anti_recall_prefetch_media,
+            ocr_enabled,
+            ocr_auto_detect_lightbox,
+            call_noise_suppression,
+            video_mirror,
+            video_filter,
+            virtual_bg_mode,
+        );
+        if let Some(v) = patch.info_panel_width
+            && v.is_finite()
+        {
+            out.info_panel_width = v.clamp(INFO_PANEL_MIN_W, INFO_PANEL_MAX_W);
         }
         if let Some(v) = patch.dock_pill_y_ratio
             && v.is_finite()
         {
             out.dock_pill_y_ratio = v.clamp(0.05, 0.95);
-        }
-        if let Some(v) = patch.composer_fmt_open {
-            out.composer_fmt_open = v;
         }
         if let Some(ref s) = patch.composer_default_style {
             let trimmed = s.trim();
@@ -584,60 +624,15 @@ impl ShellSettings {
         if let Some(ref w) = patch.wallpaper {
             out.wallpaper = w.sanitized();
         }
-        if let Some(v) = patch.autostart {
-            out.autostart = v;
-        }
-        if let Some(v) = patch.auto_check_updates {
-            out.auto_check_updates = v;
-        }
-        if let Some(v) = patch.cap_60fps {
-            out.cap_60fps = v;
-        }
-        if let Some(v) = patch.sound {
-            out.sound = v;
-        }
-        if let Some(v) = patch.sound_in_active_chat {
-            out.sound_in_active_chat = v;
-        }
-        if let Some(v) = patch.pin_strangers_group {
-            out.pin_strangers_group = v;
-        }
         if let Some(ref g) = patch.media_viewer_bounds
             && g.is_valid()
         {
             out.media_viewer_bounds = Some(g.clone());
         }
-        if let Some(v) = patch.hide_typing {
-            out.hide_typing = v;
-        }
-        if let Some(v) = patch.hide_delivered {
-            out.hide_delivered = v;
-        }
-        if let Some(v) = patch.hide_seen {
-            out.hide_seen = v;
-        }
-        if let Some(v) = patch.privacy_hide_preview {
-            out.privacy_hide_preview = v;
-        }
-        if let Some(v) = patch.privacy_hide_chat_content {
-            out.privacy_hide_chat_content = v;
-        }
-        if let Some(v) = patch.privacy_hide_avatars {
-            out.privacy_hide_avatars = v;
-        }
-        if let Some(v) = patch.privacy_hide_names {
-            out.privacy_hide_names = v;
-        }
-        if let Some(v) = patch.privacy_hide_info_panel {
-            out.privacy_hide_info_panel = v;
-        }
         if let Some(v) = patch.auto_lock_minutes
             && AUTO_LOCK_PRESET_MINUTES.contains(&v)
         {
             out.auto_lock_minutes = v;
-        }
-        if let Some(v) = patch.quick_reply_enabled {
-            out.quick_reply_enabled = v;
         }
         if let Some(ref s) = patch.theme
             && matches!(s.as_str(), "dark" | "oled" | "light" | "system")
@@ -648,15 +643,6 @@ impl ShellSettings {
             && let Some(clean) = sanitize_accent_color(s)
         {
             out.accent_color = clean;
-        }
-        if let Some(v) = patch.window_translucency {
-            out.window_translucency = v;
-        }
-        if let Some(v) = patch.high_contrast {
-            out.high_contrast = v;
-        }
-        if let Some(v) = patch.reduce_motion {
-            out.reduce_motion = v;
         }
         if let Some(v) = patch.ui_scale_pct
             && (80..=200).contains(&v)
@@ -696,14 +682,30 @@ impl ShellSettings {
         if let Some(ref s) = patch.download_dir {
             out.download_dir = s.trim().trim_end_matches(['/', '\\']).to_string();
         }
-        if let Some(v) = patch.anti_recall_enabled {
-            out.anti_recall_enabled = v;
+        if let Some(ref s) = patch.last_download_dir
+            && let Some(clean) = sanitize_abs_dir_patch(s)
+        {
+            out.last_download_dir = clean;
         }
-        if let Some(v) = patch.anti_recall_show_inline {
-            out.anti_recall_show_inline = v;
+        let clean_tid = |s: &str| -> Option<String> {
+            let t = s.trim();
+            (!t.is_empty() && t.len() <= 128 && !t.chars().any(char::is_control))
+                .then(|| t.to_string())
+        };
+        if let Some(ref set) = patch.auto_download_threads {
+            out.auto_download_threads =
+                set.iter().filter_map(|s| clean_tid(s)).take(2048).collect();
         }
-        if let Some(v) = patch.anti_recall_prefetch_media {
-            out.anti_recall_prefetch_media = v;
+        if let Some((ref tid, enabled)) = patch.toggle_auto_download_thread
+            && let Some(clean) = clean_tid(tid)
+        {
+            if enabled {
+                if out.auto_download_threads.len() < 2048 {
+                    out.auto_download_threads.insert(clean);
+                }
+            } else {
+                out.auto_download_threads.remove(&clean);
+            }
         }
         if let Some(v) = patch.anti_recall_max_file_mb
             && ANTI_RECALL_MAX_FILE_MB_PRESETS.contains(&v)
@@ -724,12 +726,6 @@ impl ShellSettings {
             && let Some(clean) = super::capture::sanitize_hotkey_combo(s)
         {
             out.screenshot_hide_hotkey = clean;
-        }
-        if let Some(v) = patch.ocr_enabled {
-            out.ocr_enabled = v;
-        }
-        if let Some(v) = patch.ocr_auto_detect_lightbox {
-            out.ocr_auto_detect_lightbox = v;
         }
         if let Some(ref s) = patch.ocr_active_pack {
             out.ocr_active_pack = super::capture::OcrLanguagePack::from_id(s).id().to_string();
@@ -796,18 +792,6 @@ impl ShellSettings {
         {
             out.call_camera_device = clean;
         }
-        if let Some(v) = patch.call_noise_suppression {
-            out.call_noise_suppression = v;
-        }
-        if let Some(v) = patch.video_mirror {
-            out.video_mirror = v;
-        }
-        if let Some(v) = patch.video_filter {
-            out.video_filter = v;
-        }
-        if let Some(v) = patch.virtual_bg_mode {
-            out.virtual_bg_mode = v;
-        }
         if let Some(ref s) = patch.virtual_bg_custom_path {
             let trimmed = s.trim();
             if trimmed.is_empty() {
@@ -818,6 +802,35 @@ impl ShellSettings {
         }
         out
     }
+}
+
+/// Validate an optional directory path patch (`""` clears; non-empty must be absolute with no `..` or control chars).
+fn sanitize_abs_dir_patch(raw: &str) -> Option<String> {
+    let t = raw.trim();
+    if t.is_empty() {
+        return Some(String::new());
+    }
+    if t.len() > 1024 || t.chars().any(char::is_control) {
+        return None;
+    }
+    let bytes = t.as_bytes();
+    let is_win_abs = (bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'/' | b'\\'))
+        || t.starts_with(r"\\");
+    if !(Path::new(t).is_absolute() || is_win_abs) {
+        return None;
+    }
+    if t.split(['/', '\\']).any(|seg| seg == "..") {
+        return None;
+    }
+    let cleaned = if t.len() > 1 && !(t.len() == 3 && is_win_abs) {
+        t.trim_end_matches(['/', '\\'])
+    } else {
+        t
+    };
+    Some(cleaned.to_string())
 }
 
 /// Validate and normalize an optional custom accent hex string (`""` resets to Apple System Blue;
@@ -927,3 +940,44 @@ impl UpdateState {
 #[cfg(test)]
 #[path = "settings_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod panel_and_download_tests {
+    use super::*;
+
+    #[test]
+    fn info_panel_width_last_download_dir_and_auto_download_validate() {
+        let base = ShellSettings::default();
+        assert_eq!(base.info_panel_width, INFO_PANEL_DEFAULT_W);
+        assert!(base.last_download_dir.is_empty());
+        assert!(base.auto_download_threads.is_empty());
+
+        let sample_dir = std::env::temp_dir().join("zaly-dl-test");
+        let expected = sample_dir
+            .to_string_lossy()
+            .trim_end_matches(['/', '\\'])
+            .to_string();
+        assert!(Path::new(&expected).is_absolute());
+        let patched_input = format!(" {expected}{} ", std::path::MAIN_SEPARATOR);
+
+        let patched = base.apply_patch(&ShellSettingsPatch {
+            info_panel_width: Some(900.0),
+            last_download_dir: Some(patched_input),
+            toggle_auto_download_thread: Some((" 12345 ".into(), true)),
+            ..Default::default()
+        });
+        assert_eq!(patched.info_panel_width, INFO_PANEL_MAX_W);
+        assert_eq!(patched.last_download_dir, expected);
+        assert!(patched.auto_download_threads.contains("12345"));
+
+        let rejected = patched.apply_patch(&ShellSettingsPatch {
+            info_panel_width: Some(120.0),
+            last_download_dir: Some("../relative/path".into()),
+            toggle_auto_download_thread: Some(("12345".into(), false)),
+            ..Default::default()
+        });
+        assert_eq!(rejected.info_panel_width, INFO_PANEL_MIN_W);
+        assert_eq!(rejected.last_download_dir, expected);
+        assert!(!rejected.auto_download_threads.contains("12345"));
+    }
+}

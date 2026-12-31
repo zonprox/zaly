@@ -231,6 +231,7 @@ fn save_album_into_target(
     let guard = reg.session_guard(cx);
     let lang = reg.lang(cx);
     let count = items.len();
+    let is_picked_dir = matches!(target, AlbumSaveTarget::PickedDir(_));
     reg.show_toast(
         if lang.is_en() {
             format!("Saving {count} items…")
@@ -316,6 +317,9 @@ fn save_album_into_target(
                     let s = reg.session.read(cx);
                     if !guard.is_valid(s) || s.app_locked {
                         return;
+                    }
+                    if is_picked_dir {
+                        crate::actions::media::record_last_download_dir(Path::new(&dir_str), cx);
                     }
                     if !album_key.trim().is_empty() {
                         reg.chat.update(cx, |c, cx| {

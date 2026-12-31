@@ -4,7 +4,7 @@
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, FontWeight, MouseButton, div, px};
 use gpui_component::Sizable as _;
-use gpui_component::input::Input;
+use gpui_component::input::Textarea;
 use gpui_component::tooltip::Tooltip;
 use zalo_domain::i18n::{Lang, t};
 use zaly_state::{AppRegistry, LightboxItem, PickerTarget, actions};
@@ -350,7 +350,10 @@ impl MediaViewerWindowView {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(Input::new(&self.comment_input).small()),
+                            .capture_key_down(cx.listener(|this, ev, window, cx| {
+                                let _ = this.handle_comment_capture_key_down(ev, window, cx);
+                            }))
+                            .child(Textarea::new(&self.comment_input).small()),
                     )
                     .child(
                         div()

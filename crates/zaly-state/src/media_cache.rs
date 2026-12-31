@@ -5,14 +5,22 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui::{App, Global, RenderImage, Window};
+use zalo_domain::model::media::MediaFailureKind;
 
-pub use crate::media_decode::{
-    decode_base64, decode_bytes_to_render_image, decode_bytes_to_render_image_sized, make_key,
-    purge_allocator_memory, render_image_from_rgb24, render_image_from_rgba, rgba_to_bgra_in_place,
+pub use crate::media_cache_lanes::{
+    AVATAR_FETCH_PERMITS, CHAT_MEDIA_FETCH_PERMITS, FetchLane, LIGHTBOX_HD_FETCH_PERMITS,
+    lane_for_width,
 };
+use crate::media_cache_lanes::{FetchLanes, FinishPoolDecode};
 use crate::media_decode::{
-    decode_gif_hover_frames, decode_sticker_asset, decode_sticker_frames_from_bytes,
-    fetch_local_file_bytes, fetch_raw_bytes, pool_for_width,
+    canonical_media_key, decode_gif_hover_frames, decode_sticker_asset,
+    decode_sticker_frames_from_bytes, fetch_local_file_bytes, fetch_raw_bytes, pool_for_width,
+};
+pub use crate::media_decode::{
+    decode_base64, decode_bytes_to_render_image, decode_bytes_to_render_image_sized,
+    decode_cropped_bytes_to_render_image, make_crop_key, make_key, make_mp4_poster_key,
+    purge_allocator_memory, render_image_from_rgb24, render_image_from_rgba, rgba_to_bgra_in_place,
+    tier_bucket,
 };
 use crate::media_pools::{CacheInner, FAIL_BACKOFF_SECS};
 pub use crate::media_pools::{
@@ -21,19 +29,18 @@ pub use crate::media_pools::{
     MAX_STICKER_ENTRIES, MediaCacheStats, Pool, StickerFrames,
 };
 
-const MAX_CONCURRENT_MEDIA_FETCHES: usize = 24;
-const MAX_INFLIGHT_MEDIA_KEYS: usize = 256;
+pub(crate) const MAX_INFLIGHT_MEDIA_KEYS: usize = 256;
 
 /// Instance-owned GPU image & sticker cache stored as a GPUI `Global`.
 #[derive(Clone)]
 pub struct MediaCache {
     pub(crate) inner: Arc<Mutex<CacheInner>>,
-    pending_drops: Arc<Mutex<Vec<Arc<RenderImage>>>>,
+    pub(crate) pending_drops: Arc<Mutex<Vec<Arc<RenderImage>>>>,
     brand_mark_light_img: Arc<Mutex<Option<Option<Arc<RenderImage>>>>>,
     brand_mark_dark_img: Arc<Mutex<Option<Option<Arc<RenderImage>>>>>,
-    tick: Arc<AtomicU64>,
+    pub(crate) tick: Arc<AtomicU64>,
     last_purge: Arc<Mutex<Instant>>,
-    fetch_sem: Arc<tokio::sync::Semaphore>,
+    pub(crate) lanes: FetchLanes,
 }
 
 impl Global for MediaCache {}
@@ -56,16 +63,19 @@ impl MediaCache {
             brand_mark_dark_img: Arc::new(Mutex::new(None)),
             tick: Arc::new(AtomicU64::new(1)),
             last_purge: Arc::new(Mutex::new(initial_purge)),
-            fetch_sem: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_MEDIA_FETCHES)),
+            lanes: FetchLanes::new(),
         }
     }
 
     #[inline]
-    fn next_tick(&self) -> u64 {
+    pub(crate) fn next_tick(&self) -> u64 {
         self.tick.fetch_add(1, Ordering::Relaxed)
     }
 
-    fn enqueue_drops_into(q: &Mutex<Vec<Arc<RenderImage>>>, imgs: Vec<Arc<RenderImage>>) {
+    pub(crate) fn enqueue_drops_into(
+        q: &Mutex<Vec<Arc<RenderImage>>>,
+        imgs: Vec<Arc<RenderImage>>,
+    ) {
         if imgs.is_empty() {
             return;
         }
@@ -224,6 +234,7 @@ impl MediaCache {
             }
             g.inflight.clear();
             g.failed.clear();
+            g.failed_kinds.clear();
         }
         self.enqueue_drops(dropped);
     }
@@ -240,12 +251,19 @@ impl MediaCache {
         if trimmed.is_empty() {
             return;
         }
+        let norm = canonical_media_key(trimmed);
         let mut dropped = Vec::new();
         if let Ok(mut g) = self.inner.lock() {
             g.avatars.remove_matching_src(trimmed, &mut dropped);
             g.media.remove_matching_src(trimmed, &mut dropped);
             g.lightbox_hd.remove_matching_src(trimmed, &mut dropped);
-            g.failed.retain(|k, _| !k.ends_with(&format!(":{trimmed}")));
+            g.clear_failures_matching(trimmed);
+            if !norm.is_empty() && norm != trimmed {
+                g.avatars.remove_matching_src(&norm, &mut dropped);
+                g.media.remove_matching_src(&norm, &mut dropped);
+                g.lightbox_hd.remove_matching_src(&norm, &mut dropped);
+                g.clear_failures_matching(&norm);
+            }
         }
         self.enqueue_drops(dropped);
     }
@@ -343,9 +361,7 @@ impl MediaCache {
             if let Some(hit) = g.pool_mut(pool).get(&key, t) {
                 return Some(hit);
             }
-            if let Some((ts, _)) = g.failed.get(&key)
-                && ts.elapsed().as_secs() < FAIL_BACKOFF_SECS
-            {
+            if g.is_failure_active(&key) {
                 return None;
             }
             if let Some(waiters) = g.inflight.get_mut(&key) {
@@ -364,61 +380,43 @@ impl MediaCache {
         let inner = Arc::clone(&self.inner);
         let pending_drops = Arc::clone(&self.pending_drops);
         let tick = Arc::clone(&self.tick);
-        let sem = Arc::clone(&self.fetch_sem);
+        let sem = self.lanes.semaphore_for_width(width);
         let key_bg = key;
         crate::runtime::spawn_bg(async move {
             let Ok(_permit) = sem.acquire().await else {
                 return;
             };
-            let bytes = if local_only {
+            let bytes_res = if local_only {
                 fetch_local_file_bytes(&engine, &src).await
             } else {
                 fetch_raw_bytes(&engine, &src, width).await
             };
-            let decoded = match bytes {
-                Some(b) => tokio::task::spawn_blocking(move || {
-                    decode_bytes_to_render_image_sized(&b, width, rotate_deg)
-                })
-                .await
-                .ok()
-                .flatten(),
-                None => None,
-            };
-            let mut dropped = Vec::new();
-            let waiters = if let Ok(mut g) = inner.lock() {
-                let ws_opt = g.inflight.remove(&key_bg);
-                if g.clear_gen != req_gen || ws_opt.is_none() {
-                    if let Some(img) = decoded {
-                        dropped.push(img);
-                    }
-                    Vec::new()
-                } else {
-                    if let Some(img) = decoded {
-                        g.failed.remove(&key_bg);
-                        let next_t = tick.fetch_add(1, Ordering::Relaxed);
-                        g.pool_mut(pool)
-                            .insert(key_bg.clone(), img, next_t, &mut dropped);
+            let (decoded, failure_kind) = match bytes_res {
+                Ok(b) => {
+                    let img = tokio::task::spawn_blocking(move || {
+                        decode_bytes_to_render_image_sized(&b, width, rotate_deg)
+                    })
+                    .await
+                    .ok()
+                    .flatten();
+                    if img.is_some() {
+                        (img, None)
                     } else {
-                        let retries = g
-                            .failed
-                            .get(&key_bg)
-                            .map(|(_, n)| *n)
-                            .unwrap_or(0)
-                            .saturating_add(1);
-                        g.record_failure(key_bg.clone(), retries);
+                        (None, Some(MediaFailureKind::Expired))
                     }
-                    ws_opt.unwrap_or_default()
                 }
-            } else {
-                if let Some(img) = decoded {
-                    dropped.push(img);
-                }
-                Vec::new()
+                Err(kind) => (None, Some(kind)),
             };
-            Self::enqueue_drops_into(&pending_drops, dropped);
-            for cb in waiters {
-                cb(key_bg.clone());
-            }
+            Self::finish_pool_decode(FinishPoolDecode {
+                inner: &inner,
+                pending_drops: &pending_drops,
+                tick: &tick,
+                pool,
+                req_gen,
+                key_bg,
+                decoded,
+                failure_kind,
+            });
         });
         None
     }
@@ -450,9 +448,7 @@ impl MediaCache {
             if let Some(hit) = g.emojis.get(&key, self.next_tick()) {
                 return Some(hit);
             }
-            if let Some((ts, _)) = g.failed.get(&key)
-                && ts.elapsed().as_secs() < FAIL_BACKOFF_SECS
-            {
+            if g.is_failure_active(&key) {
                 return None;
             }
             if let Some(waiters) = g.inflight.get_mut(&key) {
@@ -470,7 +466,7 @@ impl MediaCache {
         let inner = Arc::clone(&self.inner);
         let pending_drops = Arc::clone(&self.pending_drops);
         let tick = Arc::clone(&self.tick);
-        let sem = Arc::clone(&self.fetch_sem);
+        let sem = self.lanes.semaphore(FetchLane::Avatar);
         let key_bg = key;
         crate::runtime::spawn_bg(async move {
             let Ok(_permit) = sem.acquire().await else {
@@ -493,7 +489,7 @@ impl MediaCache {
                     Vec::new()
                 } else {
                     if let Some(img) = decoded {
-                        g.failed.remove(&key_bg);
+                        g.clear_failure_key(&key_bg);
                         let next_t = tick.fetch_add(1, Ordering::Relaxed);
                         g.emojis.insert(key_bg.clone(), img, next_t, &mut dropped);
                     } else {
@@ -540,9 +536,7 @@ impl MediaCache {
             {
                 return Some(sf.clone());
             }
-            if let Some((ts, _)) = g.failed.get(&key)
-                && ts.elapsed().as_secs() < FAIL_BACKOFF_SECS
-            {
+            if g.is_failure_active(&key) {
                 return None;
             }
             if let Some(waiters) = g.inflight.get_mut(&key) {
@@ -559,21 +553,22 @@ impl MediaCache {
         };
         let inner = Arc::clone(&self.inner);
         let pending_drops = Arc::clone(&self.pending_drops);
-        let sem = Arc::clone(&self.fetch_sem);
+        let sem = self.lanes.semaphore(FetchLane::ChatMedia);
         let key_bg = key;
         crate::runtime::spawn_bg(async move {
             let Ok(_permit) = sem.acquire().await else {
                 return;
             };
-            let bytes = fetch_raw_bytes(&engine, &src, target_w).await;
-            let decoded = match bytes {
-                Some(b) => {
-                    tokio::task::spawn_blocking(move || decode_gif_hover_frames(&b, target_w))
-                        .await
-                        .ok()
-                        .flatten()
+            let (decoded, failure_kind) = match fetch_raw_bytes(&engine, &src, target_w).await {
+                Ok(b) => {
+                    let sf =
+                        tokio::task::spawn_blocking(move || decode_gif_hover_frames(&b, target_w))
+                            .await
+                            .ok()
+                            .flatten();
+                    (sf, None)
                 }
-                None => None,
+                Err(kind) => (None, Some(kind)),
             };
             let mut dropped = Vec::new();
             let waiters = if let Ok(mut g) = inner.lock() {
@@ -585,12 +580,16 @@ impl MediaCache {
                     Vec::new()
                 } else {
                     if let Some(sf) = decoded {
-                        g.failed.remove(&key_bg);
+                        g.clear_failure_key(&key_bg);
                         if let Some((_, old_sf)) = g.hover_gif.replace((key_bg.clone(), sf)) {
                             dropped.extend(old_sf.frames.iter().cloned());
                         }
                     } else {
-                        g.record_failure(key_bg.clone(), 1);
+                        g.record_failure_kind(
+                            key_bg.clone(),
+                            1,
+                            failure_kind.unwrap_or(MediaFailureKind::Transient),
+                        );
                     }
                     ws_opt.unwrap_or_default()
                 }
@@ -690,7 +689,7 @@ impl MediaCache {
         let inner = Arc::clone(&self.inner);
         let pending_drops = Arc::clone(&self.pending_drops);
         let tick = Arc::clone(&self.tick);
-        let sem = Arc::clone(&self.fetch_sem);
+        let sem = self.lanes.semaphore(FetchLane::ChatMedia);
         let key_bg = key;
         let prev_upgrade_attempts = cached_fallback.as_ref().map(|sf| sf.upgrade_attempts);
         let was_upgrade = prev_upgrade_attempts.is_some();
@@ -735,7 +734,7 @@ impl MediaCache {
                             upgrade_attempts: next_attempts,
                         });
                     }
-                    g.failed.remove(&key_bg);
+                    g.clear_failure_key(&key_bg);
                     let next_t = tick.fetch_add(1, Ordering::Relaxed);
                     g.insert_sticker(key_bg.clone(), sf, next_t, &mut dropped);
                     (ws_opt.unwrap_or_default(), false)
@@ -838,7 +837,7 @@ impl MediaCache {
         let inner = Arc::clone(&self.inner);
         let pending_drops = Arc::clone(&self.pending_drops);
         let tick = Arc::clone(&self.tick);
-        let sem = Arc::clone(&self.fetch_sem);
+        let sem = self.lanes.semaphore(FetchLane::ChatMedia);
         let key_bg = key;
         crate::runtime::spawn_bg(async move {
             let Ok(_permit) = sem.acquire().await else {
@@ -846,13 +845,13 @@ impl MediaCache {
             };
             let decoded: Option<Arc<StickerFrames>> =
                 match fetch_raw_bytes(&engine, &trimmed, size).await {
-                    Some(bytes) => tokio::task::spawn_blocking(move || {
+                    Ok(bytes) => tokio::task::spawn_blocking(move || {
                         decode_sticker_frames_from_bytes(&bytes)
                     })
                     .await
                     .ok()
                     .flatten(),
-                    None => None,
+                    Err(_) => None,
                 };
             let mut dropped = Vec::new();
             let waiters = if let Ok(mut g) = inner.lock() {
@@ -863,7 +862,7 @@ impl MediaCache {
                     }
                     Vec::new()
                 } else if let Some(sf) = decoded {
-                    g.failed.remove(&key_bg);
+                    g.clear_failure_key(&key_bg);
                     let next_t = tick.fetch_add(1, Ordering::Relaxed);
                     g.insert_sticker(key_bg.clone(), sf, next_t, &mut dropped);
                     ws_opt.unwrap_or_default()
@@ -931,5 +930,6 @@ mod tests {
         let next_gen = cache.inner.lock().unwrap().clear_gen;
         assert_eq!(next_gen, initial_gen + 1);
         assert!(cache.inner.lock().unwrap().failed.is_empty());
+        assert!(cache.inner.lock().unwrap().failed_kinds.is_empty());
     }
 }

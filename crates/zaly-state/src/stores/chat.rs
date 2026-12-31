@@ -74,9 +74,9 @@ pub struct ChatStore {
     pub has_older: bool,
     pub has_newer: bool,
     pub load_older_busy: bool,
-    pub load_older_tid: Option<String>,
+    pub load_older_tid: Option<(String, u64)>,
     pub load_newer_busy: bool,
-    pub load_newer_tid: Option<String>,
+    pub load_newer_tid: Option<(String, u64)>,
     pub at_bottom: bool,
     pub unread_below: usize,
     pub scroll_seq: u64,
@@ -103,6 +103,7 @@ pub struct ChatStore {
     pub sent_folder_dirs: HashMap<String, String>,
     pub extracted_folders: HashMap<String, String>,
     pub downloading_files: HashSet<String>,
+    pub file_download_progress: HashMap<String, (u64, Option<u64>)>,
     pub playing_voice_url: Option<String>,
     pub voice_elapsed_secs: f32,
     pub voice_duration_secs: f32,
@@ -189,6 +190,7 @@ impl ChatStore {
             sent_folder_dirs: HashMap::new(),
             extracted_folders: HashMap::new(),
             downloading_files: HashSet::new(),
+            file_download_progress: HashMap::new(),
             playing_voice_url: None,
             voice_elapsed_secs: 0.0,
             voice_duration_secs: 0.0,
@@ -497,6 +499,7 @@ impl ChatStore {
         self.sent_folder_dirs.clear();
         self.extracted_folders.clear();
         self.downloading_files.clear();
+        self.file_download_progress.clear();
         self.playing_voice_url = None;
         self.voice_elapsed_secs = 0.0;
         self.voice_duration_secs = 0.0;
@@ -551,6 +554,8 @@ mod tests {
         s.oa_actions_in_flight.insert("m1:abc".into());
         s.oa_actions_consumed.insert("m2:def".into());
         s.record_oa_action_checked("m3:ghi".into());
+        s.file_download_progress
+            .insert("https://cdn.zdn.vn/a.mp4".into(), (1024, Some(4096)));
         let old_seq = s.chat_seq;
 
         s.reset();
@@ -561,6 +566,7 @@ mod tests {
         assert!(s.oa_actions_in_flight.is_empty());
         assert!(s.oa_actions_consumed.is_empty());
         assert!(s.oa_actions_checked.is_empty());
+        assert!(s.file_download_progress.is_empty());
         assert_eq!(s.chat_seq, old_seq + 1);
     }
 

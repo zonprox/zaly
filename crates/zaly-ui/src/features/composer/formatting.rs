@@ -2,9 +2,9 @@
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, Entity, FontStyle, FontWeight, HighlightStyle,
-    KeyDownEvent, MouseButton, SharedString, StrikethroughStyle, UnderlineStyle, WeakEntity,
-    Window, div, px,
+    AnyElement, App, ClipboardItem, Context, Entity, Focusable as _, FontStyle, FontWeight,
+    HighlightStyle, KeyDownEvent, MouseButton, SharedString, StrikethroughStyle, UnderlineStyle,
+    WeakEntity, Window, div, px,
 };
 use gpui_component::input::{RopeExt as _, TextDecoration, TextareaState};
 use gpui_component::tooltip::Tooltip;
@@ -759,6 +759,50 @@ impl ComposerView {
             }
         }
 
+        if ctrl
+            && mods.shift
+            && !mods.alt
+            && key.eq_ignore_ascii_case("v")
+            && !self.contact_card_open
+            && self.draft_input.focus_handle(cx).is_focused(window)
+        {
+            cx.stop_propagation();
+            if let Some(raw) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                let normalized = normalize_plain_text_paste(&raw);
+                if !normalized.is_empty() {
+                    self.suppress_change = true;
+                    let updated = self.draft_input.update(cx, |s, cx| {
+                        s.replace(normalized, window, cx);
+                        s.value().to_string()
+                    });
+                    self.suppress_change = false;
+                    let (plain, has_spans) =
+                        AppRegistry::cloned(cx).composer.update(cx, |c, cx| {
+                            let prev = std::mem::replace(&mut c.draft, updated);
+                            let plain = c.composer_fmt.is_plain_text_mode();
+                            if !plain {
+                                c.composer_fmt.sync_text_edit(&prev, &c.draft);
+                            }
+                            cx.notify();
+                            (plain, !c.composer_fmt.spans.is_empty())
+                        });
+                    if plain {
+                        if self.has_editor_decorations {
+                            self.draft_input
+                                .update(cx, |ed, cx| ed.set_decorations(Vec::new(), cx));
+                            self.has_editor_decorations = false;
+                        }
+                    } else if has_spans || self.has_editor_decorations {
+                        sync_editor_decorations(&self.draft_input, cx);
+                        self.has_editor_decorations = has_spans;
+                    }
+                    actions::chat_draft::schedule_save_thread_draft(cx);
+                    cx.notify();
+                }
+            }
+            return;
+        }
+
         if ctrl && !mods.alt && !mods.shift {
             if key.eq_ignore_ascii_case("b") {
                 cx.stop_propagation();
@@ -789,6 +833,11 @@ impl ComposerView {
         }
         let _ = window;
     }
+}
+
+/// Normalize plain-text clipboard content (`\r\n`/`\r` -> `\n`) while preserving `\t` tabs verbatim.
+pub(crate) fn normalize_plain_text_paste(raw: &str) -> String {
+    raw.replace("\r\n", "\n").replace('\r', "\n")
 }
 
 pub(super) fn handle_composer_paste(
@@ -903,5 +952,18 @@ mod tests {
         fmt.apply_op_to_range("", 0..0, FmtOp::ToggleBold);
         assert!(!fmt.is_plain_text_mode());
         assert!(!fmt.typing_style().is_empty());
+    }
+
+    #[test]
+    fn normalize_plain_text_paste_converts_line_endings_and_preserves_tabs() {
+        assert_eq!(
+            super::normalize_plain_text_paste("A1\tB1\tC1\r\nA2\tB2\tC2\rA3\tB3"),
+            "A1\tB1\tC1\nA2\tB2\tC2\nA3\tB3"
+        );
+        assert_eq!(super::normalize_plain_text_paste(""), "");
+        assert_eq!(
+            super::normalize_plain_text_paste("col1\tcol2\n"),
+            "col1\tcol2\n"
+        );
     }
 }

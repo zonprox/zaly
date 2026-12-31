@@ -16,8 +16,8 @@ use zalo_domain::model::sticker::{
 };
 
 use super::download_guard::{
-    normalize_and_validate_media_url, read_bounded_response, validate_media_payload_not_html,
-    validate_media_response_url,
+    MediaSendError, normalize_and_validate_media_url, read_bounded_response,
+    send_media_with_redirects, validate_media_payload_not_html,
 };
 use super::nonce;
 use crate::context::{EngineContext, SessionGuard};
@@ -277,6 +277,7 @@ pub(crate) async fn write_cache_atomic(path: &Path, bytes: &[u8]) {
 }
 
 async fn fetch_url_with_retry(
+    ctx: &EngineContext,
     client: &reqwest::Client,
     url: &str,
     max_attempts: usize,
@@ -284,10 +285,19 @@ async fn fetch_url_with_retry(
     let Ok(parsed) = normalize_and_validate_media_url(url) else {
         return FetchOutcome::NotFound;
     };
-    let fetch_url = parsed.as_str();
     let attempts = max_attempts.clamp(1, 2);
     for attempt in 0..attempts {
-        match client.get(fetch_url).send().await {
+        match send_media_with_redirects(
+            ctx,
+            client,
+            reqwest::Method::GET,
+            &parsed,
+            false,
+            false,
+            None,
+        )
+        .await
+        {
             Ok(resp) => {
                 let status = resp.status();
                 if status == reqwest::StatusCode::NOT_FOUND || status == reqwest::StatusCode::GONE {
@@ -298,9 +308,6 @@ async fn fetch_url_with_retry(
                         continue;
                     }
                     return FetchOutcome::TransientErr;
-                }
-                if validate_media_response_url(resp.url()).is_err() {
-                    return FetchOutcome::NotFound;
                 }
                 let ctype = resp
                     .headers()
@@ -323,8 +330,9 @@ async fn fetch_url_with_retry(
                     Err(_) => return FetchOutcome::TransientErr,
                 }
             }
-            Err(_) if attempt + 1 < attempts => continue,
-            Err(_) => return FetchOutcome::TransientErr,
+            Err(MediaSendError::RedirectBlocked(_)) => return FetchOutcome::NotFound,
+            Err(MediaSendError::Transport(_)) if attempt + 1 < attempts => continue,
+            Err(MediaSendError::Transport(_)) => return FetchOutcome::TransientErr,
         }
     }
     FetchOutcome::TransientErr
@@ -493,7 +501,7 @@ pub(crate) async fn fetch_sticker_asset(
             continue;
         }
         let max_attempts = if transient_errors == 0 { 2 } else { 1 };
-        match fetch_url_with_retry(&client, url_cand, max_attempts).await {
+        match fetch_url_with_retry(ctx, &client, url_cand, max_attempts).await {
             FetchOutcome::Ok(bytes) => {
                 if !ctx.check_session_guard(&guard) {
                     return None;
@@ -514,7 +522,7 @@ pub(crate) async fn fetch_sticker_asset(
     // 2. Try Zalo horizontal sprite endpoint (`/api/emoticon/sprite?eid=<id>&size=130`).
     if transient_errors < MAX_TRANSIENT_ERRORS_PER_FETCH {
         let max_attempts = if transient_errors == 0 { 2 } else { 1 };
-        match fetch_url_with_retry(&client, &sprite_url, max_attempts).await {
+        match fetch_url_with_retry(ctx, &client, &sprite_url, max_attempts).await {
             FetchOutcome::Ok(bytes) => {
                 if !ctx.check_session_guard(&guard) {
                     return None;
@@ -534,7 +542,7 @@ pub(crate) async fn fetch_sticker_asset(
     //    which carries animated WebP (`fss_<id>.webp`) and multi-frame PNG ZIP packs.
     if transient_errors < MAX_TRANSIENT_ERRORS_PER_FETCH {
         let max_attempts = if transient_errors == 0 { 2 } else { 1 };
-        match fetch_url_with_retry(&client, &archive_url, max_attempts).await {
+        match fetch_url_with_retry(ctx, &client, &archive_url, max_attempts).await {
             FetchOutcome::Ok(bytes) => {
                 if !ctx.check_session_guard(&guard) {
                     return None;
@@ -563,7 +571,7 @@ pub(crate) async fn fetch_sticker_asset(
 
     // 4. Fallback to `/api/emoticon/sticker/webpc?eid=<id>&size=<size>` (may itself be a ZIP or image).
     if transient_errors < MAX_TRANSIENT_ERRORS_PER_FETCH {
-        match fetch_url_with_retry(&client, &webpc_url, 1).await {
+        match fetch_url_with_retry(ctx, &client, &webpc_url, 1).await {
             FetchOutcome::Ok(bytes) => {
                 if !ctx.check_session_guard(&guard) {
                     return None;
@@ -597,6 +605,71 @@ pub(crate) async fn fetch_sticker_asset(
         bytes,
         animation_fetch_failed: transient_errors > 0,
     })
+}
+
+pub(crate) async fn sticker_sprite_raw(
+    ctx: &EngineContext,
+    id: i64,
+) -> Result<(PathBuf, u32, u32), String> {
+    if id <= 0 {
+        return Err("invalid sticker id".into());
+    }
+    let guard = ctx.session_guard();
+    let dir = ctx.try_account_thumbs_dir()?;
+    tokio::fs::create_dir_all(&dir)
+        .await
+        .map_err(|e| e.to_string())?;
+    for ext in ["webp", "png", "jpg", "gif"] {
+        let existing = dir.join(format!("stk-sprite-{id}.{ext}"));
+        if let Some(bytes) = read_bounded_cache_file(&existing).await
+            && let Some((w, h)) = sniff_image_dims(&bytes)
+        {
+            return Ok((existing, w, h));
+        }
+    }
+    let url = format!("https://zalo-api.zadn.vn/api/emoticon/sprite?eid={id}&size=130");
+    let parsed = normalize_and_validate_media_url(&url)?;
+    let client = ctx.http_pool.sticker_download()?;
+    let resp = send_media_with_redirects(
+        ctx,
+        &client,
+        reqwest::Method::GET,
+        &parsed,
+        false,
+        false,
+        None,
+    )
+    .await
+    .map_err(MediaSendError::into_message)?;
+    if !resp.status().is_success() {
+        return Err(format!("sprite HTTP {}", resp.status()));
+    }
+    let ctype = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let bytes = read_bounded_response(resp, super::MAX_DOWNLOAD_IMAGE_BYTES).await?;
+    if bytes.is_empty() {
+        return Err("sprite is empty".into());
+    }
+    if !ctx.check_session_guard(&guard) {
+        return Err("session changed during sticker sprite fetch".into());
+    }
+    let ext = detect_image_ext(&bytes).unwrap_or(if ctype.contains("webp") {
+        "webp"
+    } else {
+        "png"
+    });
+    let out = dir.join(format!("stk-sprite-{id}.{ext}"));
+    match sniff_image_dims(&bytes) {
+        Some((w, h)) if w > 0 && h > 0 => {
+            write_cache_atomic(&out, &bytes).await;
+            Ok((out, w, h))
+        }
+        _ => Err("invalid sprite dimensions".into()),
+    }
 }
 
 #[cfg(test)]

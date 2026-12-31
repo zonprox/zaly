@@ -116,17 +116,33 @@ pub(crate) fn collect_bounded_queues(v: &Value) -> BoundedQueues {
     }
 }
 
+pub(crate) fn collect_queues_for_open(v: &Value, is_reconnect: bool) -> BoundedQueues {
+    let mut bq = collect_bounded_queues(v);
+    if is_reconnect {
+        for &(cmd, sub, name) in &[(510u16, 1u8, "offline_1v1"), (511u16, 1u8, "offline_group")] {
+            if bq.queues.len() >= MAX_OPEN_QUEUES {
+                break;
+            }
+            if !bq.queues.iter().any(|(c, s, _)| *c == cmd && *s == sub) {
+                bq.queues.push((cmd, sub, name.to_string()));
+            }
+        }
+    }
+    bq
+}
+
 pub(crate) async fn open_queues(
     ctx: &EngineContext,
     conn: &mut WsConnection,
     v: &Value,
     nreq: &mut u32,
     pending: &mut HashMap<String, QueueReq>,
-) {
+    is_reconnect: bool,
+) -> Result<(), String> {
     let BoundedQueues {
         queues: list,
         oa_queues,
-    } = collect_bounded_queues(v);
+    } = collect_queues_for_open(v, is_reconnect);
     ctx.set_oa_ws_queues(oa_queues);
     ctx.set_ws_queue_subs(list.iter().map(|(c, s, _)| (*c, *s)).collect());
     for (cmd, sub, name) in list {
@@ -151,11 +167,15 @@ pub(crate) async fn open_queues(
                 },
             );
         }
-        match conn.send_cmd(cmd, sub, &body.to_string()).await {
-            Ok(()) => tracing::debug!("[live] opened queue {name} cmd={cmd} sub={sub}"),
-            Err(e) => tracing::warn!("[live] failed to open queue {name}: {e}"),
-        }
+        conn.send_cmd(cmd, sub, &body.to_string())
+            .await
+            .map_err(|e| {
+                tracing::warn!("[live] failed to open queue {name} cmd={cmd} sub={sub}: {e}");
+                e.to_string()
+            })?;
+        tracing::debug!("[live] opened queue {name} cmd={cmd} sub={sub}");
     }
+    Ok(())
 }
 
 pub(crate) fn next_queue_page(

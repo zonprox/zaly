@@ -45,6 +45,8 @@ pub enum DomainEvent {
         is_hidden: bool,
         #[serde(default)]
         is_muted: bool,
+        #[serde(default)]
+        is_replay: bool,
     },
     MessageReceipt {
         thread_id: String,
@@ -317,10 +319,12 @@ mod tests {
             DomainEvent::MessageReceived {
                 is_hidden,
                 is_muted,
+                is_replay,
                 ..
             } => {
                 assert!(!is_hidden);
                 assert!(!is_muted);
+                assert!(!is_replay);
             }
             other => panic!("expected MessageReceived, got {other:?}"),
         }

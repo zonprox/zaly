@@ -1,15 +1,22 @@
 //! Pure-Rust image decoding (PNG/JPEG/WebP/GIF/BMP + JPEG XL), avatar cropping,
 //! thumbnail scaling, and fast PNG/JPEG encoding.
 
-use std::io::Cursor;
+use std::io::{Cursor, Read as _};
 use std::path::Path;
 
+use fast_image_resize as fr;
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::{CompressionType, FilterType as PngFilter, PngEncoder};
 use image::imageops::FilterType;
-use image::{DynamicImage, ExtendedColorType, ImageEncoder as _, ImageReader, RgbImage, RgbaImage};
+use image::{
+    DynamicImage, ExtendedColorType, GrayImage, ImageEncoder as _, ImageReader, RgbImage, RgbaImage,
+};
 use zalo_domain::error::DomainResult;
 use zalo_domain::ports::media::ImageCodecPort;
+use zune_core::bytestream::ZCursor;
+use zune_core::colorspace::ColorSpace;
+use zune_core::options::DecoderOptions;
+use zune_jpeg::JpegDecoder;
 
 use crate::error::MediaError;
 
@@ -177,8 +184,46 @@ pub fn decode_jxl_path(path: &Path) -> Result<DynamicImage, MediaError> {
     render_jxl_to_dynamic(jxl)
 }
 
+/// Fast-path SIMD JPEG decoding via `zune-jpeg` with strict dimension and allocation bounds.
+pub fn decode_jpeg_zune_bytes(bytes: &[u8]) -> Option<DynamicImage> {
+    if bytes.len() < 3 || bytes[0] != 0xFF || bytes[1] != 0xD8 || bytes[2] != 0xFF {
+        return None;
+    }
+    let opts = DecoderOptions::default()
+        .set_max_width(MAX_IMAGE_DIM as usize)
+        .set_max_height(MAX_IMAGE_DIM as usize);
+    let mut dec = JpegDecoder::new_with_options(ZCursor::new(bytes), opts);
+    dec.decode_headers().ok()?;
+    let info = dec.info()?;
+    let w = u32::from(info.width);
+    let h = u32::from(info.height);
+    if w == 0 || h == 0 || w > MAX_IMAGE_DIM || h > MAX_IMAGE_DIM {
+        return None;
+    }
+    let cs = dec.output_colorspace()?;
+    let channels = match cs {
+        ColorSpace::RGB => 3u64,
+        ColorSpace::Luma => 1u64,
+        ColorSpace::RGBA => 4u64,
+        _ => return None,
+    };
+    if (w as u64).saturating_mul(h as u64).saturating_mul(channels) > MAX_IMAGE_ALLOC_BYTES {
+        return None;
+    }
+    let pixels = dec.decode().ok()?;
+    match cs {
+        ColorSpace::RGB => RgbImage::from_raw(w, h, pixels).map(DynamicImage::ImageRgb8),
+        ColorSpace::Luma => GrayImage::from_raw(w, h, pixels).map(DynamicImage::ImageLuma8),
+        ColorSpace::RGBA => RgbaImage::from_raw(w, h, pixels).map(DynamicImage::ImageRgba8),
+        _ => None,
+    }
+}
+
 /// Decode PNG, JPEG, WebP, GIF, BMP, or JPEG XL from in-memory bytes.
 pub fn decode_image_bytes(bytes: &[u8]) -> Result<DynamicImage, MediaError> {
+    if let Some(img) = decode_jpeg_zune_bytes(bytes) {
+        return Ok(img);
+    }
     if let Ok(mut reader) = ImageReader::new(Cursor::new(bytes)).with_guessed_format() {
         reader.limits(image_decode_limits());
         if let Ok(img) = reader.decode() {
@@ -193,6 +238,23 @@ pub fn decode_image_bytes(bytes: &[u8]) -> Result<DynamicImage, MediaError> {
 
 /// Decode PNG, JPEG, WebP, GIF, BMP, or JPEG XL from a file path.
 pub fn decode_image_path(path: &Path) -> Result<DynamicImage, MediaError> {
+    if let Ok(mut f) = std::fs::File::open(path)
+        && let Ok(md) = f.metadata()
+        && md.is_file()
+        && md.len() > 3
+        && md.len() <= MAX_IMAGE_ALLOC_BYTES
+    {
+        let mut head = [0u8; 3];
+        if f.read_exact(&mut head).is_ok() && head == [0xFF, 0xD8, 0xFF] {
+            let mut bytes = Vec::with_capacity(md.len() as usize);
+            bytes.extend_from_slice(&head);
+            if f.read_to_end(&mut bytes).is_ok()
+                && let Some(img) = decode_jpeg_zune_bytes(&bytes)
+            {
+                return Ok(img);
+            }
+        }
+    }
     if let Ok(mut reader) = ImageReader::open(path).and_then(|r| r.with_guessed_format()) {
         reader.limits(image_decode_limits());
         if let Ok(img) = reader.decode() {
@@ -203,6 +265,39 @@ pub fn decode_image_path(path: &Path) -> Result<DynamicImage, MediaError> {
         return Ok(img);
     }
     Err(MediaError::Image("unable to decode image file".into()))
+}
+
+/// Returns `true` when `img` has an alpha channel with at least one non-opaque pixel.
+pub fn image_has_transparency(img: &DynamicImage) -> bool {
+    if !img.color().has_alpha() {
+        return false;
+    }
+    match img {
+        DynamicImage::ImageRgba8(buf) => buf.pixels().any(|p| p[3] < 255),
+        DynamicImage::ImageLumaA8(buf) => buf.pixels().any(|p| p[1] < 255),
+        DynamicImage::ImageRgba16(buf) => buf.pixels().any(|p| p[3] < u16::MAX),
+        DynamicImage::ImageLumaA16(buf) => buf.pixels().any(|p| p[1] < u16::MAX),
+        _ => img.to_rgba8().pixels().any(|p| p[3] < 255),
+    }
+}
+
+/// Encode `DynamicImage` to RGB JPEG bytes at `quality` (`1..=100`).
+pub fn encode_jpeg_bytes(img: &DynamicImage, quality: u8) -> Result<Vec<u8>, MediaError> {
+    let q = quality.clamp(1, 100);
+    let owned;
+    let rgb = match img.as_rgb8() {
+        Some(r) => r,
+        None => {
+            owned = img.to_rgb8();
+            &owned
+        }
+    };
+    let (w, h) = rgb.dimensions();
+    let mut out = Vec::with_capacity(((w as usize).saturating_mul(h as usize) / 4).max(1024));
+    let mut enc = JpegEncoder::new_with_quality(&mut out, q);
+    enc.encode_image(rgb)
+        .map_err(|e| MediaError::Image(format!("jpeg encode: {e}")))?;
+    Ok(out)
 }
 
 /// Encode `DynamicImage` to PNG with fast compression (`CompressionType::Fast` + `FilterType::Sub`).
@@ -216,17 +311,107 @@ pub fn encode_fast_png_bytes(img: &DynamicImage) -> Result<Vec<u8>, MediaError> 
     Ok(out)
 }
 
-/// Downscale `img` proportionally to `max_width` without ever upscaling smaller images.
-pub fn resize_thumbnail(img: &DynamicImage, max_width: u32) -> DynamicImage {
+fn to_fir_resize_alg(filter: FilterType) -> fr::ResizeAlg {
+    match filter {
+        FilterType::Nearest => fr::ResizeAlg::Nearest,
+        FilterType::Triangle => fr::ResizeAlg::Convolution(fr::FilterType::Bilinear),
+        FilterType::CatmullRom => fr::ResizeAlg::Convolution(fr::FilterType::CatmullRom),
+        FilterType::Gaussian => fr::ResizeAlg::Convolution(fr::FilterType::Gaussian),
+        FilterType::Lanczos3 => fr::ResizeAlg::Convolution(fr::FilterType::Lanczos3),
+    }
+}
+
+/// Resize `img` to exact `(dst_w, dst_h)` using SIMD `fast_image_resize`.
+pub fn resize_simd(img: &DynamicImage, dst_w: u32, dst_h: u32, filter: FilterType) -> DynamicImage {
+    let (src_w, src_h) = (img.width(), img.height());
+    if dst_w == 0 || dst_h == 0 || src_w == 0 || src_h == 0 || (src_w == dst_w && src_h == dst_h) {
+        return img.clone();
+    }
+    let opts = fr::ResizeOptions::new().resize_alg(to_fir_resize_alg(filter));
+    let mut resizer = fr::Resizer::new();
+    if !img.color().has_alpha() {
+        let rgb = img.to_rgb8();
+        if let Ok(src_img) =
+            fr::images::Image::from_vec_u8(src_w, src_h, rgb.into_raw(), fr::PixelType::U8x3)
+        {
+            let mut dst_img = fr::images::Image::new(dst_w, dst_h, fr::PixelType::U8x3);
+            if resizer.resize(&src_img, &mut dst_img, &opts).is_ok()
+                && let Some(out) = RgbImage::from_raw(dst_w, dst_h, dst_img.into_vec())
+            {
+                return DynamicImage::ImageRgb8(out);
+            }
+        }
+    } else {
+        let rgba = img.to_rgba8();
+        if let Ok(src_img) =
+            fr::images::Image::from_vec_u8(src_w, src_h, rgba.into_raw(), fr::PixelType::U8x4)
+        {
+            let mut dst_img = fr::images::Image::new(dst_w, dst_h, fr::PixelType::U8x4);
+            if resizer.resize(&src_img, &mut dst_img, &opts).is_ok()
+                && let Some(out) = RgbaImage::from_raw(dst_w, dst_h, dst_img.into_vec())
+            {
+                return DynamicImage::ImageRgba8(out);
+            }
+        }
+    }
+    img.resize_exact(dst_w, dst_h, filter)
+}
+
+/// Downscale `img` proportionally to `max_width` using SIMD `fast_image_resize` without upscaling.
+pub fn resize_thumbnail_exact_simd(img: &DynamicImage, max_width: u32) -> DynamicImage {
     if max_width == 0 || img.width() <= max_width {
         return img.clone();
     }
+    let dst_h =
+        ((img.height() as u64 * max_width as u64) / img.width().max(1) as u64).max(1) as u32;
     let filter = if max_width <= 256 {
         FilterType::Triangle
     } else {
         FilterType::CatmullRom
     };
-    img.resize(max_width, u32::MAX, filter)
+    resize_simd(img, max_width, dst_h, filter)
+}
+
+/// Center-crop and resize `img` with cover aspect ratio to exact `(dst_w, dst_h)` RGBA8 via SIMD.
+pub fn resize_and_center_crop_rgba(
+    img: &DynamicImage,
+    dst_w: u32,
+    dst_h: u32,
+) -> Result<RgbaImage, MediaError> {
+    let (src_w, src_h) = (img.width(), img.height());
+    if src_w == 0 || src_h == 0 || dst_w == 0 || dst_h == 0 {
+        return Err(MediaError::Image("invalid crop dimensions".into()));
+    }
+    let sw = src_w as f64;
+    let sh = src_h as f64;
+    let target_ar = dst_w as f64 / dst_h as f64;
+    let src_ar = sw / sh;
+    let (crop_x, crop_y, crop_w, crop_h) = if src_ar > target_ar {
+        let cw = (sh * target_ar).clamp(1.0, sw);
+        ((sw - cw) * 0.5, 0.0, cw, sh)
+    } else {
+        let ch = (sw / target_ar).clamp(1.0, sh);
+        (0.0, (sh - ch) * 0.5, sw, ch)
+    };
+    let rgba = img.to_rgba8();
+    let src_img =
+        fr::images::Image::from_vec_u8(src_w, src_h, rgba.into_raw(), fr::PixelType::U8x4)
+            .map_err(|e| MediaError::Image(format!("fast_image_resize src: {e}")))?;
+    let mut dst_img = fr::images::Image::new(dst_w, dst_h, fr::PixelType::U8x4);
+    let opts = fr::ResizeOptions::new()
+        .crop(crop_x, crop_y, crop_w, crop_h)
+        .resize_alg(fr::ResizeAlg::Convolution(fr::FilterType::CatmullRom));
+    let mut resizer = fr::Resizer::new();
+    resizer
+        .resize(&src_img, &mut dst_img, &opts)
+        .map_err(|e| MediaError::Image(format!("fast_image_resize crop: {e}")))?;
+    RgbaImage::from_raw(dst_w, dst_h, dst_img.into_vec())
+        .ok_or_else(|| MediaError::Image("invalid resized rgba buffer".into()))
+}
+
+/// Downscale `img` proportionally to `max_width` without ever upscaling smaller images.
+pub fn resize_thumbnail(img: &DynamicImage, max_width: u32) -> DynamicImage {
+    resize_thumbnail_exact_simd(img, max_width)
 }
 
 /// Crop an image into a 400x400 square JPEG (`zoom` in `[1.0, 3.5]`, `offset_x/y` in `[-0.5, 0.5]`).
@@ -374,5 +559,31 @@ mod tests {
         assert!(validate_jxl_dimensions(MAX_JXL_DIM + 1, 16, 0).is_err());
         assert!(validate_jxl_dimensions(8000, 8000, 0).is_err());
         assert!(validate_jxl_dimensions(1920, 1080, 0).is_ok());
+    }
+
+    #[test]
+    fn zune_jpeg_decode_and_simd_resize_and_center_crop_work() {
+        let mut rgb = RgbImage::new(120, 60);
+        for (x, y, px) in rgb.enumerate_pixels_mut() {
+            *px = image::Rgb([((x * 2) % 256) as u8, ((y * 4) % 256) as u8, 160]);
+        }
+        let dyn_rgb = DynamicImage::ImageRgb8(rgb);
+        assert!(!image_has_transparency(&dyn_rgb));
+        let jpg = encode_jpeg_bytes(&dyn_rgb, 88).expect("encode jpeg");
+        let decoded = decode_jpeg_zune_bytes(&jpg).expect("zune jpeg decode");
+        assert_eq!((decoded.width(), decoded.height()), (120, 60));
+
+        let thumb = resize_thumbnail_exact_simd(&decoded, 60);
+        assert_eq!((thumb.width(), thumb.height()), (60, 30));
+
+        let cropped = resize_and_center_crop_rgba(&decoded, 40, 40).expect("center crop");
+        assert_eq!((cropped.width(), cropped.height()), (40, 40));
+
+        let mut rgba = RgbaImage::from_pixel(16, 16, image::Rgba([10, 20, 30, 255]));
+        assert!(!image_has_transparency(&DynamicImage::ImageRgba8(
+            rgba.clone()
+        )));
+        rgba.put_pixel(4, 4, image::Rgba([10, 20, 30, 128]));
+        assert!(image_has_transparency(&DynamicImage::ImageRgba8(rgba)));
     }
 }

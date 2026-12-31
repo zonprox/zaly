@@ -378,6 +378,10 @@ impl NotificationPort for PlatformServices {
         self.notifications
             .notify_incoming(&cfg, focused, &msg, &self.sound, self.event_callback());
     }
+
+    fn dismiss_read_threads(&self, thread_ids: &[String]) {
+        self.notifications.dismiss_read_threads(thread_ids);
+    }
 }
 
 impl SoundPort for PlatformServices {
@@ -563,6 +567,8 @@ mod tests {
         assert!(!svc.tray_available());
         svc.set_window_focused(false);
         assert!(!svc.window_focused());
+        svc.dismiss_read_threads(&[]);
+        svc.dismiss_read_threads(&["thread_1".into()]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

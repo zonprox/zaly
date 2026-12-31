@@ -337,25 +337,27 @@ pub fn install_app_menus(cx: &mut App) {
     });
     cx.on_action(|_: &CloseWindow, cx| {
         if let Some(win) = cx.active_window() {
-            let is_main_window = win
-                .downcast::<gpui_component::Root>()
-                .and_then(|rw| {
-                    rw.update(cx, |root, _, _| {
-                        root.view().clone().downcast::<zaly_ui::RootShell>().is_ok()
+            cx.defer(move |cx| {
+                let is_main_window = win
+                    .downcast::<gpui_component::Root>()
+                    .and_then(|rw| {
+                        rw.update(cx, |root, _, _| {
+                            root.view().clone().downcast::<zaly_ui::RootShell>().is_ok()
+                        })
+                        .ok()
                     })
-                    .ok()
-                })
-                .unwrap_or(false);
-            let reg = AppRegistry::try_get(cx).cloned();
-            let _ = win.update(cx, |_, window, cx| {
-                if is_main_window
-                    && let Some(ref reg) = reg
-                    && reg.logged_in(cx)
-                {
-                    zaly_actions::chat_draft::flush_thread_draft_now(cx);
-                    crate::bootstrap::persist_main_window_bounds(reg, window, cx);
-                }
-                window.remove_window();
+                    .unwrap_or(false);
+                let reg = AppRegistry::try_get(cx).cloned();
+                let _ = win.update(cx, |_, window, cx| {
+                    if is_main_window
+                        && let Some(ref reg) = reg
+                        && reg.logged_in(cx)
+                    {
+                        zaly_actions::chat_draft::flush_thread_draft_now(cx);
+                        crate::bootstrap::persist_main_window_bounds(reg, window, cx);
+                    }
+                    window.remove_window();
+                });
             });
         }
     });
@@ -436,17 +438,23 @@ pub fn install_app_menus(cx: &mut App) {
     });
     cx.on_action(|_: &ToggleFullScreen, cx| {
         if let Some(win) = cx.active_window() {
-            let _ = win.update(cx, |_, window, _| window.toggle_fullscreen());
+            cx.defer(move |cx| {
+                let _ = win.update(cx, |_, window, _| window.toggle_fullscreen());
+            });
         }
     });
     cx.on_action(|_: &MinimizeWindow, cx| {
         if let Some(win) = cx.active_window() {
-            let _ = win.update(cx, |_, window, _| window.minimize_window());
+            cx.defer(move |cx| {
+                let _ = win.update(cx, |_, window, _| window.minimize_window());
+            });
         }
     });
     cx.on_action(|_: &ZoomWindow, cx| {
         if let Some(win) = cx.active_window() {
-            let _ = win.update(cx, |_, window, _| window.zoom_window());
+            cx.defer(move |cx| {
+                let _ = win.update(cx, |_, window, _| window.zoom_window());
+            });
         }
     });
     cx.on_action(|_: &BringAllToFront, cx| {

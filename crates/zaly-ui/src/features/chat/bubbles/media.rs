@@ -10,15 +10,17 @@ use gpui::{
 use zalo_content::preview::{media_dims, media_src, rot_flipped};
 use zalo_domain::i18n::{Lang, t};
 use zalo_domain::model as domain;
+use zalo_domain::model::media::MediaFailureKind;
 use zaly_state::{AppRegistry, actions};
 
 use crate::design::format::{hash_text_seed, is_placeholder_text};
 use crate::design::icons::{IconKind, icon};
 use crate::design::media_bridge::{
-    clear_gif_hover_frames, request_gif_hover_frames, request_image,
+    clear_gif_hover_frames, failure_kind_of, request_gif_hover_frames, request_image,
+    retry_failed_src,
 };
 use crate::design::theme::Palette;
-use crate::design::tokens::Radius;
+use crate::design::tokens::{Radius, TypeScale};
 
 use super::text::{MentionRichTextProps, render_mention_rich_text};
 
@@ -113,6 +115,24 @@ fn compute_media_box(
     )
 }
 
+pub(crate) fn standalone_photo_width_hint(
+    is_video: bool,
+    raw_dims: Option<(u32, u32)>,
+    box_w: f32,
+    box_h: f32,
+    scale_factor: f32,
+) -> u32 {
+    if is_video {
+        return 480;
+    }
+    let phys_max = (box_w.max(box_h) * scale_factor.max(1.0)).ceil();
+    if raw_dims.is_some() && phys_max <= 512.0 {
+        512
+    } else {
+        960
+    }
+}
+
 pub(super) struct MediaBubbleProps<'a> {
     pub msg: &'a domain::Message,
     pub att: &'a domain::Attachment,
@@ -127,7 +147,7 @@ pub(super) struct MediaBubbleProps<'a> {
 
 pub(super) fn render_media_bubble(
     props: MediaBubbleProps<'_>,
-    window: &gpui::Window,
+    window: &mut gpui::Window,
     cx: &mut App,
 ) -> AnyElement {
     let msg = props.msg;
@@ -167,7 +187,10 @@ pub(super) fn render_media_bubble(
         (deg, tid)
     };
     let has_caption = !props.caption.trim().is_empty() && !is_placeholder_text(props.caption);
-    let width_hint = if is_video { 480 } else { 960 };
+    let raw_dims = media_dims(&msg.raw);
+    let (box_w, box_h) = compute_media_box(raw_dims, rot, has_caption, props.bubble_max_w);
+    let width_hint =
+        standalone_photo_width_hint(is_video, raw_dims, box_w, box_h, window.scale_factor());
     let allow_img = thumb_url.starts_with("https://")
         || thumb_url.starts_with("file://")
         || (msg.mine && msg.pending);
@@ -176,7 +199,11 @@ pub(super) fn render_media_bubble(
     } else {
         None
     };
-    let raw_dims = media_dims(&msg.raw);
+    let failure_kind = if allow_img && loaded_img.is_none() {
+        failure_kind_of(&thumb_url, width_hint, rot, cx)
+    } else {
+        None
+    };
     let natural_dims = loaded_img
         .as_ref()
         .map(|im| {
@@ -275,6 +302,100 @@ pub(super) fn render_media_bubble(
                 .object_fit(ObjectFit::Cover)
                 .into_any_element()
         }
+    } else if failure_kind == Some(MediaFailureKind::Expired) {
+        div()
+            .w(px(w))
+            .h(px(h))
+            .rounded_tl(r_top)
+            .rounded_tr(r_top)
+            .rounded_bl(r_bot)
+            .rounded_br(r_bot)
+            .bg(pal.surface2)
+            .border_1()
+            .border_color(pal.border)
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(8.0))
+            .child(icon(
+                if is_video {
+                    IconKind::Video
+                } else {
+                    IconKind::Image
+                },
+                24.0,
+                pal.muted,
+            ))
+            .child(
+                div()
+                    .px(px(8.0))
+                    .py(px(3.0))
+                    .rounded(px(Radius::SM))
+                    .bg(pal.amber_alpha(0.16))
+                    .border_1()
+                    .border_color(pal.amber_alpha(0.32))
+                    .text_size(pal.fs(TypeScale::CAPTION))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(pal.amber_fg)
+                    .child(t(lang, "Đã hết hạn", "Expired")),
+            )
+            .into_any_element()
+    } else if failure_kind == Some(MediaFailureKind::Transient) {
+        let retry_url = thumb_url.clone();
+        div()
+            .w(px(w))
+            .h(px(h))
+            .rounded_tl(r_top)
+            .rounded_tr(r_top)
+            .rounded_bl(r_bot)
+            .rounded_br(r_bot)
+            .bg(if is_video { pal.stage_bg } else { pal.surface2 })
+            .border_1()
+            .border_color(pal.border)
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(8.0))
+            .child(icon(
+                if is_video {
+                    IconKind::Video
+                } else {
+                    IconKind::Image
+                },
+                24.0,
+                if is_video { pal.stage_muted } else { pal.muted },
+            ))
+            .child(
+                div()
+                    .id(ElementId::Name(SharedString::from(format!(
+                        "media-retry-{seed:x}"
+                    ))))
+                    .px(px(10.0))
+                    .py(px(4.0))
+                    .rounded(px(Radius::SM))
+                    .bg(pal.surface3)
+                    .border_1()
+                    .border_color(pal.border_strong)
+                    .flex()
+                    .items_center()
+                    .gap(px(5.0))
+                    .text_size(pal.fs(TypeScale::CAPTION))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(pal.text)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(pal.accent_soft))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        retry_failed_src(&retry_url, cx);
+                        window.refresh();
+                    })
+                    .child(icon(IconKind::RotateCw, 12.0, pal.accent_fg))
+                    .child(t(lang, "Tải lại", "Retry")),
+            )
+            .into_any_element()
     } else if is_video {
         div()
             .w(px(w))
@@ -366,8 +487,8 @@ pub(super) fn render_media_bubble(
         .child(img_body);
 
     if is_video {
-        stage = stage
-            .child(
+        if failure_kind.is_none() {
+            stage = stage.child(
                 div()
                     .absolute()
                     .top_0()
@@ -396,21 +517,22 @@ pub(super) fn render_media_bubble(
                             .justify_center()
                             .child(icon(IconKind::Play, 20.0, pal.white())),
                     ),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .top(px(8.0))
-                    .left(px(8.0))
-                    .px(px(6.0))
-                    .py(px(2.0))
-                    .rounded(px(Radius::MENU_ITEM))
-                    .bg(pal.media_badge_bg())
-                    .text_size(pal.fs(11.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(pal.white())
-                    .child("VIDEO"),
             );
+        }
+        stage = stage.child(
+            div()
+                .absolute()
+                .top(px(8.0))
+                .left(px(8.0))
+                .px(px(6.0))
+                .py(px(2.0))
+                .rounded(px(Radius::MENU_ITEM))
+                .bg(pal.media_badge_bg())
+                .text_size(pal.fs(11.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(pal.white())
+                .child("VIDEO"),
+        );
     } else {
         stage = stage.child(
             div()

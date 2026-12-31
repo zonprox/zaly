@@ -25,6 +25,7 @@ pub use super::message_forward::{
     forward_snapshot_now, open_forward_for_indices, open_forward_for_message, open_forward_for_msg,
     prepare_forward_snapshot_for_indices,
 };
+pub use crate::actions::media::{download_selected_msgs, has_downloadable_selected_msgs};
 
 pub fn pin_msg(idx: usize, cx: &mut App) {
     let reg = AppRegistry::cloned(cx);

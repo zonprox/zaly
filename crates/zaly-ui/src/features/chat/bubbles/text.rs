@@ -9,7 +9,6 @@ use gpui::{
     AnyElement, App, ElementId, FontWeight, Global, Hsla, ImageSource, MouseButton, ObjectFit,
     SharedString, TextRun, Window, div, img, px,
 };
-use gpui_component::text::TextView;
 use zalo_content::text::links::{TextLinkPart, split_url_wrap_chunks, split_urls};
 use zalo_content::text::mentions::{MentionSegment, split_mentions};
 use zalo_content::text::phone::extract_vn_phones;
@@ -25,9 +24,11 @@ use crate::design::theme::Palette;
 use crate::design::tokens::Radius;
 
 use super::code_voucher::{
-    render_code_block, render_inline_code_pill, render_voucher_pill, text_has_code_or_voucher,
+    CodeBlockProps, render_code_block, render_inline_code_pill, render_voucher_pill,
+    text_has_code_or_voucher,
 };
 use super::phone_popover::{render_phone_span, split_inline_edge_spaces, split_plain_phone_spans};
+use super::text_select::{TrackedHtmlTextProps, estimate_text_span_px, render_tracked_plain_box};
 
 pub(super) fn render_async_emoji_sprite(
     pos: &str,
@@ -58,36 +59,6 @@ pub(super) fn render_async_emoji_sprite(
         .bg(pal.hover_subtle)
         .flex_shrink_0()
         .into_any_element()
-}
-
-fn escape_html_plain(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 8);
-    for ch in s.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            _ => out.push(ch),
-        }
-    }
-    out
-}
-
-fn estimate_plain_line_px(line: &str, font_px: f32, max_inner_w: f32) -> f32 {
-    let mut units = 0.0f32;
-    for ch in line.chars() {
-        units += match ch {
-            ' ' | 'i' | 'l' | 'I' | 'j' | 't' | 'f' | 'r' | '.' | ',' | ':' | ';' | '!' | '\'' => {
-                0.36
-            }
-            'm' | 'w' | 'M' | 'W' => 0.90,
-            c if c.is_uppercase() => 0.74,
-            c if !c.is_ascii() && (c as u32) > 0x2000 => 1.05,
-            _ => 0.59,
-        };
-    }
-    let cap = max_inner_w.clamp(120.0, 514.0);
-    (units * font_px + 20.0).clamp(44.0, cap)
 }
 
 /// Measure exact visual line width of `line` wrapped to `max_inner_w` using GPUI's text shaper.
@@ -144,50 +115,44 @@ pub(super) fn measure_wrapped_text_width(
             return (max_visual_w.ceil() + 2.0).clamp(12.0, cap);
         }
     }
-    estimate_plain_line_px(line, font_px, max_inner_w)
+    estimate_text_span_px(line, font_px, max_inner_w, 20.0, 44.0)
 }
 
-fn render_selectable_plain_line(
+struct SelectablePlainLineProps<'a> {
     id: ElementId,
-    line: &str,
+    line: &'a str,
     font_px: f32,
     max_inner_w: f32,
     line_h: gpui::Pixels,
     color: Hsla,
     pal: Palette,
-    window: &Window,
-) -> AnyElement {
-    let escaped = escape_html_plain(line);
-    let fit_w = measure_wrapped_text_width(line, f32::from(pal.fs(font_px)), max_inner_w, window);
-    div()
-        .w(px(fit_w))
-        .max_w_full()
-        .min_w(px(0.0))
-        .child(
-            TextView::html(id, escaped)
-                .selectable(true)
-                .text_size(pal.fs(font_px))
-                .line_height(line_h)
-                .text_color(color),
-        )
-        .into_any_element()
 }
 
-fn estimate_inline_seg_px(seg: &str, font_px: f32, max_inner_w: f32) -> f32 {
-    let mut units = 0.0f32;
-    for ch in seg.chars() {
-        units += match ch {
-            ' ' | 'i' | 'l' | 'I' | 'j' | 't' | 'f' | 'r' | '.' | ',' | ':' | ';' | '!' | '\'' => {
-                0.36
-            }
-            'm' | 'w' | 'M' | 'W' => 0.90,
-            c if c.is_uppercase() => 0.74,
-            c if !c.is_ascii() && (c as u32) > 0x2000 => 1.05,
-            _ => 0.59,
-        };
-    }
-    let cap = max_inner_w.clamp(120.0, 514.0);
-    (units * font_px + 8.0).clamp(12.0, cap)
+fn render_selectable_plain_line(
+    props: SelectablePlainLineProps<'_>,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let fit_w = measure_wrapped_text_width(
+        props.line,
+        f32::from(props.pal.fs(props.font_px)),
+        props.max_inner_w,
+        window,
+    );
+    render_tracked_plain_box(
+        fit_w,
+        TrackedHtmlTextProps {
+            msg_idx: None,
+            id: props.id,
+            html: props.line,
+            font_px: props.font_px,
+            line_h: props.line_h,
+            color: props.color,
+            pal: props.pal,
+        },
+        window,
+        cx,
+    )
 }
 
 struct InlinePartsContext {
@@ -207,6 +172,7 @@ fn push_inline_parts_into_row(
     text_seg: &str,
     ctx: &InlinePartsContext,
     tok_idx: &mut usize,
+    window: &mut Window,
     cx: &mut App,
 ) -> gpui::Div {
     let emoji_parts = AppRegistry::get(cx).tokenize_emoji(text_seg);
@@ -268,32 +234,32 @@ fn push_inline_parts_into_row(
                                             );
                                         }
                                         if !core.is_empty() {
-                                            let fit_w = estimate_inline_seg_px(
+                                            let fit_w = estimate_text_span_px(
                                                 core,
                                                 f32::from(pal.fs(ctx.font_px)),
                                                 ctx.max_inner_w,
+                                                8.0,
+                                                12.0,
                                             );
                                             let seg_id =
                                                 ElementId::Name(SharedString::from(format!(
                                                     "bub-inlsel-{:x}-{}-{}-{pi}",
                                                     ctx.seed, ctx.line_idx, *tok_idx
                                                 )));
-                                            row = row.child(
-                                                div()
-                                                    .w(px(fit_w))
-                                                    .max_w_full()
-                                                    .min_w(px(0.0))
-                                                    .child(
-                                                        TextView::html(
-                                                            seg_id,
-                                                            escape_html_plain(core),
-                                                        )
-                                                        .selectable(true)
-                                                        .text_size(pal.fs(ctx.font_px))
-                                                        .line_height(ctx.line_h)
-                                                        .text_color(ctx.color),
-                                                    ),
-                                            );
+                                            row = row.child(render_tracked_plain_box(
+                                                fit_w,
+                                                TrackedHtmlTextProps {
+                                                    msg_idx: None,
+                                                    id: seg_id,
+                                                    html: core,
+                                                    font_px: ctx.font_px,
+                                                    line_h: ctx.line_h,
+                                                    color: ctx.color,
+                                                    pal,
+                                                },
+                                                window,
+                                                cx,
+                                            ));
                                         }
                                         if trail_sp {
                                             row = row.child(
@@ -385,7 +351,7 @@ pub(super) fn render_bubble_rich_text(
     max_inner_w: f32,
     color: Hsla,
     pal: Palette,
-    window: &Window,
+    window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
     let (is_emoji_only, only_parts) = {
@@ -446,13 +412,16 @@ pub(super) fn render_bubble_rich_text(
                         cur_has_content = false;
                     }
                     col = col.child(render_code_block(
-                        seed,
-                        seg_idx,
-                        language.as_deref(),
-                        &code,
-                        max_inner_w,
-                        pal,
-                        lang,
+                        CodeBlockProps {
+                            seed,
+                            seg_idx,
+                            language: language.as_deref(),
+                            code: &code,
+                            max_w: max_inner_w,
+                            pal,
+                            lang,
+                        },
+                        window,
                         cx,
                     ));
                 }
@@ -498,6 +467,7 @@ pub(super) fn render_bubble_rich_text(
                                 piece,
                                 &inline_ctx,
                                 &mut tok_idx,
+                                window,
                                 cx,
                             );
                             cur_has_content = true;
@@ -539,14 +509,17 @@ pub(super) fn render_bubble_rich_text(
             let line_id =
                 ElementId::Name(SharedString::from(format!("bub-sel-{seed:x}-{line_idx}")));
             col = col.child(render_selectable_plain_line(
-                line_id,
-                line,
-                font_px,
-                max_inner_w,
-                line_h,
-                color,
-                pal,
+                SelectablePlainLineProps {
+                    id: line_id,
+                    line,
+                    font_px,
+                    max_inner_w,
+                    line_h,
+                    color,
+                    pal,
+                },
                 window,
+                cx,
             ));
             continue;
         }
@@ -571,7 +544,7 @@ pub(super) fn render_bubble_rich_text(
             line_idx,
             selectable_plain: true,
         };
-        let row = push_inline_parts_into_row(row, line, &ctx, &mut tok_idx, cx);
+        let row = push_inline_parts_into_row(row, line, &ctx, &mut tok_idx, window, cx);
         col = col.child(row);
     }
 
@@ -669,7 +642,7 @@ pub fn resolve_mention_display_label(
 
 pub(super) fn render_mention_rich_text(
     props: MentionRichTextProps<'_>,
-    window: &Window,
+    window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
     let segs = if !props.mentions.is_empty() || !props.text.contains('@') {
@@ -763,13 +736,16 @@ pub(super) fn render_mention_rich_text(
                                     cur_has_content = false;
                                 }
                                 col = col.child(render_code_block(
-                                    seed ^ (si as u64 * 17),
-                                    seg_idx,
-                                    language.as_deref(),
-                                    &code,
-                                    props.max_inner_w,
-                                    pal,
-                                    lang,
+                                    CodeBlockProps {
+                                        seed: seed ^ (si as u64 * 17),
+                                        seg_idx,
+                                        language: language.as_deref(),
+                                        code: &code,
+                                        max_w: props.max_inner_w,
+                                        pal,
+                                        lang,
+                                    },
+                                    window,
                                     cx,
                                 ));
                                 prev_line_emitted = true;
@@ -832,6 +808,7 @@ pub(super) fn render_mention_rich_text(
                                             piece,
                                             &inline_ctx,
                                             &mut tok_idx,
+                                            window,
                                             cx,
                                         );
                                         cur_has_content = true;
@@ -871,14 +848,17 @@ pub(super) fn render_mention_rich_text(
                                 "mtn-sel-{seed:x}-{si}-{pi}"
                             )));
                             col = col.child(render_selectable_plain_line(
-                                lid,
-                                piece,
-                                props.font_px,
-                                props.max_inner_w,
-                                line_h,
-                                props.color,
-                                pal,
+                                SelectablePlainLineProps {
+                                    id: lid,
+                                    line: piece,
+                                    font_px: props.font_px,
+                                    max_inner_w: props.max_inner_w,
+                                    line_h,
+                                    color: props.color,
+                                    pal,
+                                },
                                 window,
+                                cx,
                             ));
                             cur_has_content = false;
                             prev_line_emitted = true;
@@ -899,6 +879,7 @@ pub(super) fn render_mention_rich_text(
                                 piece,
                                 &inline_ctx,
                                 &mut tok_idx,
+                                window,
                                 cx,
                             );
                             cur_has_content = true;

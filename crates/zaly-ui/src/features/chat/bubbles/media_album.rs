@@ -9,13 +9,16 @@ use gpui_component::tooltip::Tooltip;
 use zalo_content::preview::{file_name_hint, media_dims, media_src};
 use zalo_domain::i18n::t;
 use zalo_domain::model as domain;
+use zalo_domain::model::media::MediaFailureKind;
 use zaly_state::{AppRegistry, actions};
 
 use crate::design::format::{hash_text_seed, is_placeholder_text, local_offset_for};
 use crate::design::icons::{IconKind, icon};
-use crate::design::media_bridge::request_image;
+use crate::design::media_bridge::{
+    failure_kind_of_cropped, request_cropped_image, retry_failed_src,
+};
 use crate::design::theme::Palette;
-use crate::design::tokens::Radius;
+use crate::design::tokens::{Radius, TypeScale};
 use crate::features::chat::rows::media_run_for_idx;
 
 use super::meta::photo_caption_of_msg;
@@ -71,11 +74,12 @@ pub(super) struct PhotoAlbumProps<'a> {
 
 pub(super) fn render_photo_album(
     props: PhotoAlbumProps<'_>,
-    window: &gpui::Window,
+    window: &mut gpui::Window,
     cx: &mut App,
 ) -> AnyElement {
     let photos = props.photos;
     let pal = props.pal;
+    let scale = window.scale_factor();
     let total_w: f32 = 368.0f32.min(props.bubble_max_w).max(200.0);
     const GAP: f32 = 2.0;
 
@@ -176,28 +180,114 @@ pub(super) fn render_photo_album(
                 px(0.0)
             };
             let allow_img = thumb.starts_with("https://") || (pm.mine && pm.pending);
-            let tile_img: AnyElement =
-                if allow_img && let Some(arc_img) = request_image(&thumb, 480, rot, cx) {
-                    img(ImageSource::Render(arc_img))
-                        .w(px(tile_w))
-                        .h(px(row_h))
-                        .rounded_tl(r_tl)
-                        .rounded_tr(r_tr)
-                        .object_fit(ObjectFit::Cover)
-                        .into_any_element()
-                } else {
-                    div()
-                        .w(px(tile_w))
-                        .h(px(row_h))
-                        .rounded_tl(r_tl)
-                        .rounded_tr(r_tr)
-                        .bg(pal.surface2)
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(icon(IconKind::Image, 20.0, pal.faint))
-                        .into_any_element()
-                };
+            let phys_w = (tile_w * scale).round().max(64.0) as u32;
+            let phys_h = (row_h * scale).round().max(64.0) as u32;
+            let cropped_img = if allow_img {
+                request_cropped_image(&thumb, phys_w, phys_h, rot, cx)
+            } else {
+                None
+            };
+            let tile_failure = if allow_img && cropped_img.is_none() {
+                failure_kind_of_cropped(&thumb, phys_w, phys_h, rot, cx)
+            } else {
+                None
+            };
+            let tile_img: AnyElement = if let Some(arc_img) = cropped_img {
+                img(ImageSource::Render(arc_img))
+                    .w(px(tile_w))
+                    .h(px(row_h))
+                    .rounded_tl(r_tl)
+                    .rounded_tr(r_tr)
+                    .object_fit(ObjectFit::Cover)
+                    .into_any_element()
+            } else if tile_failure == Some(MediaFailureKind::Expired) {
+                div()
+                    .w(px(tile_w))
+                    .h(px(row_h))
+                    .rounded_tl(r_tl)
+                    .rounded_tr(r_tr)
+                    .bg(pal.surface2)
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(4.0))
+                    .child(icon(
+                        if is_video {
+                            IconKind::Video
+                        } else {
+                            IconKind::Image
+                        },
+                        18.0,
+                        pal.muted,
+                    ))
+                    .child(
+                        div()
+                            .px(px(6.0))
+                            .py(px(2.0))
+                            .rounded(px(Radius::XS))
+                            .bg(pal.amber_alpha(0.16))
+                            .text_size(pal.fs(TypeScale::MICRO))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(pal.amber_fg)
+                            .child(t(lang, "Đã hết hạn", "Expired")),
+                    )
+                    .into_any_element()
+            } else if tile_failure == Some(MediaFailureKind::Transient) {
+                let retry_thumb = thumb.clone();
+                div()
+                    .w(px(tile_w))
+                    .h(px(row_h))
+                    .rounded_tl(r_tl)
+                    .rounded_tr(r_tr)
+                    .bg(pal.surface2)
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .id(ElementId::Name(SharedString::from(format!(
+                                "alb-retry-{seed:x}"
+                            ))))
+                            .px(px(8.0))
+                            .py(px(3.0))
+                            .rounded(px(Radius::SM))
+                            .bg(pal.surface3)
+                            .border_1()
+                            .border_color(pal.border_strong)
+                            .flex()
+                            .items_center()
+                            .gap(px(4.0))
+                            .text_size(pal.fs(TypeScale::CAPTION))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(pal.text)
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(pal.accent_soft))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(move |_, window, cx| {
+                                cx.stop_propagation();
+                                retry_failed_src(&retry_thumb, cx);
+                                window.refresh();
+                            })
+                            .child(icon(IconKind::RotateCw, 11.0, pal.accent_fg))
+                            .child(t(lang, "Tải lại", "Retry")),
+                    )
+                    .into_any_element()
+            } else {
+                div()
+                    .w(px(tile_w))
+                    .h(px(row_h))
+                    .rounded_tl(r_tl)
+                    .rounded_tr(r_tr)
+                    .bg(pal.surface2)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icon(IconKind::Image, 20.0, pal.faint))
+                    .into_any_element()
+            };
 
             let mut tile = div()
                 .id(ElementId::Name(SharedString::from(format!("alb-{seed:x}"))))
@@ -244,34 +334,36 @@ pub(super) fn render_photo_album(
                 .child(tile_img);
 
             if is_video {
-                tile = tile.child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .right_0()
-                        .bottom_0()
-                        .rounded_tl(r_tl)
-                        .rounded_tr(r_tr)
-                        .bg(pal.black_alpha(0.25))
-                        .hover(move |s| s.bg(pal.black_alpha(0.38)))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(
-                            div()
-                                .size(px(34.0))
-                                .rounded_full()
-                                .bg(pal.media_badge_bg())
-                                .border_1()
-                                .border_color(pal.white_alpha(0.35))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(icon(IconKind::Play, 15.0, pal.white())),
-                        ),
-                );
-            } else {
+                if tile_failure.is_none() {
+                    tile = tile.child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .right_0()
+                            .bottom_0()
+                            .rounded_tl(r_tl)
+                            .rounded_tr(r_tr)
+                            .bg(pal.black_alpha(0.25))
+                            .hover(move |s| s.bg(pal.black_alpha(0.38)))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                div()
+                                    .size(px(34.0))
+                                    .rounded_full()
+                                    .bg(pal.media_badge_bg())
+                                    .border_1()
+                                    .border_color(pal.white_alpha(0.35))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(icon(IconKind::Play, 15.0, pal.white())),
+                            ),
+                    );
+                }
+            } else if tile_failure.is_none() {
                 tile = tile.child(
                     div()
                         .absolute()

@@ -34,6 +34,7 @@ use super::row_parts::{
     SenderHeaderProps, render_hover_toolbar, render_sender_header, render_tick,
 };
 use super::special_system::{render_reminder_row, render_system_note};
+use super::text_select::{set_active_render_msg_idx, snapshot_selected_text_for_msg};
 
 pub fn render_message_row(
     row: &Row,
@@ -374,7 +375,8 @@ pub fn render_message_row(
                     ))
                     .into_any_element()
             } else {
-                render_bubble_body(
+                set_active_render_msg_idx(Some(*idx), cx);
+                let body = render_bubble_body(
                     BubbleBodyProps {
                         idx: *idx,
                         run,
@@ -391,7 +393,9 @@ pub fn render_message_row(
                     },
                     window,
                     cx,
-                )
+                );
+                set_active_render_msg_idx(None, cx);
+                body
             };
 
             let time_str = fmt_time(msg.ts, offset);
@@ -545,12 +549,18 @@ pub fn render_message_row(
             }
 
             let msg_idx = *idx;
-            bubble_box = bubble_box.on_mouse_down(MouseButton::Right, move |ev, _, cx| {
-                cx.stop_propagation();
-                let x = f32::from(ev.position.x) as f64;
-                let y = f32::from(ev.position.y) as f64;
-                crate::features::overlays::menus::open_message_menu(msg_idx, x, y, cx);
-            });
+            bubble_box = bubble_box
+                .capture_any_mouse_down(move |ev, _window, cx| {
+                    if ev.button == MouseButton::Right {
+                        snapshot_selected_text_for_msg(msg_idx, cx);
+                    }
+                })
+                .on_mouse_down(MouseButton::Right, move |ev, _, cx| {
+                    cx.stop_propagation();
+                    let x = f32::from(ev.position.x) as f64;
+                    let y = f32::from(ev.position.y) as f64;
+                    crate::features::overlays::menus::open_message_menu(msg_idx, x, y, cx);
+                });
 
             if !is_masked_hidden && let Some(q) = quote {
                 bubble_box = bubble_box.child(render_quote_block(

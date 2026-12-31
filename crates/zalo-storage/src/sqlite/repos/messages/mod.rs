@@ -10,6 +10,33 @@ pub(crate) use moderation::{delete_messages_in_thread_conn, recall_messages_in_t
 use crate::sqlite::Db;
 use crate::sqlite::repos::{deleted_msg_ids_from_conn, is_deleted_in_thread, valid_msg_id};
 
+pub(crate) const THREAD_MEDIA_ARCHIVE_SQL: &str =
+    "SELECT COALESCE(msg_type,''), text, COALESCE(content,''), ts,
+        COALESCE(msg_id,''), COALESCE(cli_msg_id,'')
+ FROM messages
+ WHERE thread_id = ?1
+   AND msg_type IN (
+       'chat.photo','chat.doodle','chat.video.msg','chat.video',
+       'share.file','chat.file',
+       'chat.recommended','chat.list.action','chat.webcontent','chat.webcontent.v2'
+   )
+   AND COALESCE(trashed,0) = 0
+   AND COALESCE(hidden,0) = 0
+ ORDER BY ts DESC, id DESC
+ LIMIT ?2";
+
+pub(crate) const THREAD_PLAIN_LINK_ARCHIVE_SQL: &str =
+    "SELECT COALESCE(msg_type,''), text, COALESCE(content,''), ts,
+        COALESCE(msg_id,''), COALESCE(cli_msg_id,'')
+ FROM messages
+ WHERE thread_id = ?1
+   AND COALESCE(msg_type,'') IN ('webchat', 'chat.text', '')
+   AND COALESCE(trashed,0) = 0
+   AND COALESCE(hidden,0) = 0
+   AND (text LIKE '%http://%' OR text LIKE '%https://%')
+ ORDER BY ts DESC, id DESC
+ LIMIT ?2";
+
 /// Parameter struct for caching a message (avoids exceeding clippy's 8-argument threshold).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct CacheMessage<'a> {
@@ -48,10 +75,9 @@ impl Db {
         .unwrap_or(0)
     }
 
-    /// Query raw `(msg_type, text, content, ts)` rows for building a thread's media archive,
-    /// filtering out deleted/tombstoned rows.
-    pub fn thread_media_rows(
+    fn query_archive_rows(
         &self,
+        sql: &str,
         thread_id: &str,
         limit: usize,
     ) -> Result<Vec<(String, String, String, i64)>, String> {
@@ -69,16 +95,7 @@ impl Db {
                 for k in &ram_deleted {
                     deleted.insert(k.clone());
                 }
-                let mut stmt = conn
-                    .prepare_cached(
-                        "SELECT COALESCE(msg_type,''), text, COALESCE(content,''), ts,
-                                COALESCE(msg_id,''), COALESCE(cli_msg_id,'')
-                         FROM messages
-                         WHERE thread_id=?1 AND msg_type NOT IN ('chat.delete','chat.undo')
-                           AND COALESCE(trashed,0)=0 AND COALESCE(hidden,0)=0
-                         ORDER BY ts DESC, id DESC LIMIT ?2",
-                    )
-                    .map_err(|e| e.to_string())?;
+                let mut stmt = conn.prepare_cached(sql).map_err(|e| e.to_string())?;
                 let rows = stmt
                     .query_map(rusqlite::params![tid, lim], |r| {
                         Ok((
@@ -100,6 +117,25 @@ impl Db {
                     .collect())
             },
         )?
+    }
+
+    /// Query indexed media, video, file, and structured link rows for a thread's archive,
+    /// filtering out deleted/tombstoned, hidden, and trashed rows.
+    pub fn thread_media_rows(
+        &self,
+        thread_id: &str,
+        limit: usize,
+    ) -> Result<Vec<(String, String, String, i64)>, String> {
+        self.query_archive_rows(THREAD_MEDIA_ARCHIVE_SQL, thread_id, limit)
+    }
+
+    /// Query bounded plain-text rows containing `http://` or `https://` links for a thread's archive.
+    pub fn thread_plain_link_rows(
+        &self,
+        thread_id: &str,
+        limit: usize,
+    ) -> Result<Vec<(String, String, String, i64)>, String> {
+        self.query_archive_rows(THREAD_PLAIN_LINK_ARCHIVE_SQL, thread_id, limit)
     }
 
     /// Query `(thread_id, text, content)` rows for media/file messages to migrate legacy downloads.
@@ -341,5 +377,103 @@ impl Db {
             rows.flatten().collect()
         })
         .unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sqlite::testutil::TempDir;
+
+    #[test]
+    fn thread_media_rows_uses_partial_archive_index_without_scan_or_temp_sort() {
+        let dir = TempDir::new("archive-eqp");
+        let db = Db::open(&dir.0).expect("open db");
+        assert!(db.cache_message(&CacheMessage {
+            thread_id: "t1",
+            direction: "them",
+            sender: "An",
+            sender_uid: "u1",
+            text: "[Ảnh]",
+            ts: 1000,
+            msg_id: Some("m1"),
+            cli_msg_id: Some("c1"),
+            msg_type: "chat.photo",
+            content: r#"{"href":"https://z/1.jpg"}"#,
+        }));
+        assert!(db.cache_message(&CacheMessage {
+            thread_id: "t1",
+            direction: "them",
+            sender: "An",
+            sender_uid: "u1",
+            text: "check https://example.com",
+            ts: 2000,
+            msg_id: Some("m2"),
+            cli_msg_id: Some("c2"),
+            msg_type: "webchat",
+            content: "check https://example.com",
+        }));
+        assert!(db.cache_message(&CacheMessage {
+            thread_id: "t1",
+            direction: "them",
+            sender: "An",
+            sender_uid: "u1",
+            text: "hidden photo",
+            ts: 3000,
+            msg_id: Some("m3"),
+            cli_msg_id: Some("c3"),
+            msg_type: "chat.photo",
+            content: r#"{"href":"https://z/hidden.jpg"}"#,
+        }));
+        db.set_message_hidden("t1", "m3", "c3", 3000, true)
+            .expect("hide m3");
+
+        let plan_media: Vec<String> = db
+            .with_read(|conn| {
+                let mut stmt = conn
+                    .prepare(&format!("EXPLAIN QUERY PLAN {THREAD_MEDIA_ARCHIVE_SQL}"))
+                    .unwrap();
+                stmt.query_map(rusqlite::params!["t1", 1000i64], |r| r.get::<_, String>(3))
+                    .unwrap()
+                    .filter_map(Result::ok)
+                    .collect::<Vec<_>>()
+            })
+            .expect("eqp media");
+        let joined_media = plan_media.join(" | ");
+        assert!(
+            joined_media.contains("idx_messages_thread_archive_ts"),
+            "expected idx_messages_thread_archive_ts in query plan, got: {joined_media}"
+        );
+        assert!(
+            !joined_media.contains("SCAN") && !joined_media.contains("TEMP B-TREE"),
+            "unexpected scan or temp sort in query plan: {joined_media}"
+        );
+
+        let plan_links: Vec<String> = db
+            .with_read(|conn| {
+                let mut stmt = conn
+                    .prepare(&format!(
+                        "EXPLAIN QUERY PLAN {THREAD_PLAIN_LINK_ARCHIVE_SQL}"
+                    ))
+                    .unwrap();
+                stmt.query_map(rusqlite::params!["t1", 200i64], |r| r.get::<_, String>(3))
+                    .unwrap()
+                    .filter_map(Result::ok)
+                    .collect::<Vec<_>>()
+            })
+            .expect("eqp links");
+        let joined_links = plan_links.join(" | ");
+        assert!(
+            joined_links.contains("idx_messages_thread_ts_id"),
+            "expected idx_messages_thread_ts_id in plain-link query plan, got: {joined_links}"
+        );
+
+        let media_rows = db.thread_media_rows("t1", 100).expect("media rows");
+        assert_eq!(media_rows.len(), 1);
+        assert_eq!(media_rows[0].0, "chat.photo");
+
+        let link_rows = db.thread_plain_link_rows("t1", 100).expect("link rows");
+        assert_eq!(link_rows.len(), 1);
+        assert_eq!(link_rows[0].1, "check https://example.com");
     }
 }

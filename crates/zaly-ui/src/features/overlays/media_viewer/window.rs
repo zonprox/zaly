@@ -10,7 +10,7 @@ use gpui::{
 };
 use gpui_component::ActiveTheme as _;
 use gpui_component::Root;
-use gpui_component::input::{InputEvent, InputState};
+use gpui_component::input::{InputEvent, TextareaState};
 use zalo_domain::i18n::{Lang, t};
 use zalo_domain::model as domain;
 use zalo_domain::model::settings::{ShellSettingsPatch, WindowGeometry};
@@ -33,6 +33,10 @@ const DEFAULT_MV_W: f32 = 1040.0;
 const DEFAULT_MV_H: f32 = 760.0;
 const MIN_MV_W: f32 = 640.0;
 const MIN_MV_H: f32 = 500.0;
+
+pub(crate) fn normalize_plain_text_paste(raw: &str) -> String {
+    raw.replace("\r\n", "\n").replace('\r', "\n")
+}
 
 #[derive(Default)]
 struct MediaViewerWindowSlot {
@@ -345,7 +349,7 @@ pub struct MediaViewerWindowView {
     focus_handle: FocusHandle,
     lightbox: Entity<LightboxView>,
     picker: Entity<PickerView>,
-    pub(super) comment_input: Entity<InputState>,
+    pub(super) comment_input: Entity<TextareaState>,
     pub(super) comment_open: bool,
     pub(super) replies_open: bool,
     pub(super) reply_target_override: Option<domain::Message>,
@@ -364,11 +368,15 @@ impl MediaViewerWindowView {
         let lightbox = cx.new(LightboxView::new_embedded);
         let picker = cx.new(|cx| PickerView::new_for_target(PickerTarget::MediaViewer, window, cx));
         let comment_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(t(
-                lang,
-                "Viết bình luận hoặc phản hồi…",
-                "Write a comment or reply…",
-            ))
+            TextareaState::new(window, cx)
+                .auto_grow(1, 3)
+                .soft_wrap(true)
+                .submit_on_enter(true)
+                .placeholder(t(
+                    lang,
+                    "Viết bình luận hoặc phản hồi…",
+                    "Write a comment or reply…",
+                ))
         });
 
         let mut subs = Vec::new();
@@ -520,7 +528,41 @@ impl MediaViewerWindowView {
         cx.notify();
     }
 
+    pub(super) fn handle_comment_capture_key_down(
+        &mut self,
+        ev: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.comment_open || !self.comment_input.focus_handle(cx).is_focused(window) {
+            return false;
+        }
+        let ks = &ev.keystroke;
+        let ctrl_or_cmd = ks.modifiers.control || ks.modifiers.platform;
+        if ctrl_or_cmd
+            && ks.modifiers.shift
+            && !ks.modifiers.alt
+            && ks.key.eq_ignore_ascii_case("v")
+        {
+            cx.stop_propagation();
+            if let Some(raw) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                let normalized = normalize_plain_text_paste(&raw);
+                if !normalized.is_empty() {
+                    self.comment_input.update(cx, |inp, cx| {
+                        inp.replace(normalized, window, cx);
+                    });
+                    cx.notify();
+                }
+            }
+            return true;
+        }
+        false
+    }
+
     fn on_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.handle_comment_capture_key_down(ev, window, cx) {
+            return;
+        }
         let ks = &ev.keystroke;
         let ctrl_or_cmd = if cfg!(target_os = "macos") {
             ks.modifiers.platform
@@ -799,5 +841,14 @@ mod tests {
             }
             other => panic!("expected WindowBounds::Windowed, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn normalize_plain_text_paste_converts_newlines_and_preserves_tabs() {
+        let raw = "col1\tcol2\r\nval1\tval2\rval3\n";
+        assert_eq!(
+            normalize_plain_text_paste(raw),
+            "col1\tcol2\nval1\tval2\nval3\n"
+        );
     }
 }

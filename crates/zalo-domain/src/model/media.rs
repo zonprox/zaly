@@ -316,3 +316,98 @@ impl LightboxState {
         idx.min(self.items.len().saturating_sub(1))
     }
 }
+
+/// Classification of media fetch or availability probe failures.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MediaFailureKind {
+    Expired,
+    Transient,
+}
+
+impl MediaFailureKind {
+    /// Classify an error message into [`Self::Expired`] (permanent server expiry or non-media
+    /// error payload) vs [`Self::Transient`] (retryable network, timeout, or 429/5xx failure).
+    pub fn from_error_str(s: &str) -> Self {
+        let trimmed = s.trim();
+        let expired_vi =
+            crate::model::DocumentPreviewError::Expired.localized(crate::i18n::Lang::Vi);
+        let expired_en =
+            crate::model::DocumentPreviewError::Expired.localized(crate::i18n::Lang::En);
+        if trimmed == expired_vi
+            || trimmed == expired_en
+            || trimmed.contains(&expired_vi)
+            || trimmed.contains(&expired_en)
+        {
+            return Self::Expired;
+        }
+        let low = trimmed.to_ascii_lowercase();
+        if low.contains("__zaly_media_expired__")
+            || low.contains("http 404")
+            || low.contains("http 410")
+            || low.contains("status 404")
+            || low.contains("status 410")
+            || low.contains("(404")
+            || low.contains("(410")
+            || low.contains("404 not found")
+            || low.contains("410 gone")
+            || low.contains("non-media")
+            || low.contains("html error page")
+            || low.contains("json error")
+            || low.contains("expired")
+            || low.contains("hết hạn")
+        {
+            Self::Expired
+        } else {
+            Self::Transient
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::MediaFailureKind;
+    use crate::i18n::Lang;
+    use crate::model::DocumentPreviewError;
+
+    #[test]
+    fn media_failure_kind_classifies_expired_vs_transient() {
+        assert_eq!(
+            MediaFailureKind::from_error_str(&DocumentPreviewError::Expired.localized(Lang::Vi)),
+            MediaFailureKind::Expired
+        );
+        assert_eq!(
+            MediaFailureKind::from_error_str(&DocumentPreviewError::Expired.localized(Lang::En)),
+            MediaFailureKind::Expired
+        );
+        assert_eq!(
+            MediaFailureKind::from_error_str("__zaly_media_expired__: HTTP 404"),
+            MediaFailureKind::Expired
+        );
+        assert_eq!(
+            MediaFailureKind::from_error_str("image download failed: HTTP 410 Gone"),
+            MediaFailureKind::Expired
+        );
+        assert_eq!(
+            MediaFailureKind::from_error_str("CDN returned an HTML error page instead of media"),
+            MediaFailureKind::Expired
+        );
+        assert_eq!(
+            MediaFailureKind::from_error_str("Tệp hoặc ảnh đã hết hạn trên máy chủ"),
+            MediaFailureKind::Expired
+        );
+        assert_eq!(
+            MediaFailureKind::from_error_str("image download failed: HTTP 503 Service Unavailable"),
+            MediaFailureKind::Transient
+        );
+        assert_eq!(
+            MediaFailureKind::from_error_str(
+                "media download truncated: received 404 of 1000 bytes"
+            ),
+            MediaFailureKind::Transient
+        );
+        assert_eq!(
+            MediaFailureKind::from_error_str("request timed out"),
+            MediaFailureKind::Transient
+        );
+    }
+}

@@ -53,6 +53,7 @@ pub struct NotificationRequest {
 /// Desktop notification dispatch port.
 pub trait NotificationPort: Send + Sync {
     fn notify_incoming(&self, msg: IncomingNotification);
+    fn dismiss_read_threads(&self, _thread_ids: &[String]) {}
 }
 
 /// Available notification or ringtone audio file entry.

@@ -8,7 +8,9 @@ use std::time::Duration;
 use gpui::{App, AsyncApp};
 use zalo_domain::i18n::t;
 use zalo_domain::model::auth::{AccountProfileSummary, MAX_MULTI_ACCOUNTS, TrayAccountEntry};
-use zalo_domain::ports::platform::{MemoryTrimPort as _, PlatformShell, SoundPort};
+use zalo_domain::ports::platform::{
+    MemoryTrimPort as _, NotificationPort as _, PlatformShell, SoundPort,
+};
 
 use crate::AppRegistry;
 use crate::actions;
@@ -363,6 +365,9 @@ impl AppRegistry {
             cleared
         });
         self.sync_unread_badge(cx);
+        if !unread_tids.is_empty() {
+            self.platform.dismiss_read_threads(&unread_tids);
+        }
 
         let settings = self.settings.read(cx).shell_settings.clone();
         let hide_delivered = settings.hide_delivered;

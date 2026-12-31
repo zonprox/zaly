@@ -9,7 +9,7 @@ use tokio::sync::mpsc;
 use zalo_domain::model::call::{CallSnapshot, CallState, IncomingCallInfo, VideoEffectsConfig};
 use zalo_media::screen::ScreenCapturer;
 use zalo_protocol::context::{PC_USER_AGENT, create_pc_context};
-use zalo_protocol::voip::events::parse_voip_events;
+use zalo_protocol::voip::events::{VoipEvent, parse_voip_events};
 use zalo_protocol::voip::signalling::{AnswerCallParams, LogEndCallParams, Signalling};
 
 use crate::devices;
@@ -22,8 +22,24 @@ use crate::one_to_one::manager::{
 };
 use crate::one_to_one::outgoing::{OutgoingCallParams, run_outgoing};
 
+/// Returns `true` when a VoIP signalling event originated from our own account
+/// (`uid_from == "0"`, `uid_n == own_uid`, `uid_from == own_uid`, or `uid_from == own_short`).
+pub(crate) fn is_self_call_event(ev: &VoipEvent, own_uid: &str, own_short: u32) -> bool {
+    let uf = ev.uid_from.trim();
+    let un = ev.uid_n.trim();
+    let me = own_uid.trim();
+    let short_str = (own_short != 0).then(|| own_short.to_string());
+    uf == "0"
+        || (!me.is_empty() && (un == me || uf == me))
+        || short_str.as_deref().is_some_and(|s| uf == s)
+}
+
 /// Forward realtime VoIP WebSocket events to the active 1-on-1 call and manage `IncomingCall`.
 pub fn handle_ws_event(host: &Arc<dyn RtcHost>, mgr: &Arc<CallManager>, v: &Value) {
+    let events = parse_voip_events(v);
+    if events.is_empty() {
+        return;
+    }
     if let Some(tx) = mgr.event_tx.lock().ok().and_then(|g| g.clone()) {
         let _ = tx.send(v.clone());
     }
@@ -31,7 +47,7 @@ pub fn handle_ws_event(host: &Arc<dyn RtcHost>, mgr: &Arc<CallManager>, v: &Valu
         return;
     };
     let core_cfg = host.core_config();
-    for ev in parse_voip_events(v) {
+    for ev in events {
         log(
             host.as_ref(),
             format!(
@@ -48,7 +64,7 @@ pub fn handle_ws_event(host: &Arc<dyn RtcHost>, mgr: &Arc<CallManager>, v: &Valu
         match ev.act.as_str() {
             "end_call" | "cancel" => {
                 if let Some(inc) = mgr.incoming().filter(|i| i.call_id == cid)
-                    && voip_event_sender_allowed(
+                    && (voip_event_sender_allowed(
                         &ev,
                         &inc.peer_uid,
                         &inc.peer_uid,
@@ -56,7 +72,7 @@ pub fn handle_ws_event(host: &Arc<dyn RtcHost>, mgr: &Arc<CallManager>, v: &Valu
                         &snap.uid,
                         inc.our_short,
                         true,
-                    )
+                    ) || is_self_call_event(&ev, &snap.uid, inc.our_short))
                 {
                     mgr.clear_incoming(cid);
                     emit(
@@ -74,10 +90,9 @@ pub fn handle_ws_event(host: &Arc<dyn RtcHost>, mgr: &Arc<CallManager>, v: &Valu
                     && mgr.call_id() != Some(cid)
                 {
                     let our_short_str = (inc.our_short != 0).then(|| inc.our_short.to_string());
-                    let uf = ev.uid_from.trim();
                     let un = ev.uid_n.trim();
-                    let from_self = (!snap.uid.is_empty() && (uf == snap.uid || un == snap.uid))
-                        || our_short_str.as_deref().is_some_and(|s| uf == s || un == s);
+                    let from_self = is_self_call_event(&ev, &snap.uid, inc.our_short)
+                        || our_short_str.as_deref().is_some_and(|s| un == s);
                     if from_self {
                         mgr.clear_incoming(cid);
                         emit(
@@ -92,8 +107,22 @@ pub fn handle_ws_event(host: &Arc<dyn RtcHost>, mgr: &Arc<CallManager>, v: &Valu
                     }
                 }
             }
-            "request" | "ring_ring" => {
+            "ring_ring" => {
+                // Outbound/callee ringback notifications never initiate an incoming call,
+                // never trigger busy auto-decline, and never overwrite `our_short`.
+                continue;
+            }
+            "request" => {
                 let already = mgr.incoming().filter(|i| i.call_id == cid);
+                let own_short_known = already
+                    .as_ref()
+                    .map(|i| i.our_short)
+                    .filter(|&v| v != 0)
+                    .or_else(|| cached_short_uid(host.as_ref()))
+                    .unwrap_or(0);
+                if is_self_call_event(&ev, &snap.uid, own_short_known) {
+                    continue;
+                }
                 if let Some(prev) = already.as_ref()
                     && !voip_event_sender_allowed(
                         &ev,
@@ -385,7 +414,7 @@ pub fn handle_ws_event(host: &Arc<dyn RtcHost>, mgr: &Arc<CallManager>, v: &Valu
                 } else {
                     log(
                         host.as_ref(),
-                        format!("callee updated session for call {cid} (ring_ring -> request)"),
+                        format!("callee updated session for call {cid} (request refresh)"),
                     );
                 }
             }
@@ -732,4 +761,202 @@ pub fn set_video_effects(mgr: &CallManager, effects: VideoEffectsConfig) -> bool
 
 pub fn incoming(mgr: &CallManager) -> Option<IncomingCallInfo> {
     mgr.incoming_info()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use serde_json::{Value, json};
+    use zalo_domain::config::ZaloCoreConfig;
+    use zalo_domain::events::DomainEvent;
+    use zalo_domain::model::call::CallState;
+    use zalo_protocol::voip::events::VoipEvent;
+
+    use super::{handle_ws_event, is_self_call_event};
+    use crate::host::{CallHistoryMsg, RtcHost, SessionSnapshot};
+    use crate::one_to_one::manager::CallManager;
+
+    struct CountingHost {
+        dir: PathBuf,
+        snap_calls: AtomicUsize,
+        cfg_calls: AtomicUsize,
+        short_uid: Mutex<Option<String>>,
+        events: Mutex<Vec<DomainEvent>>,
+    }
+
+    impl RtcHost for CountingHost {
+        fn data_dir(&self) -> &Path {
+            &self.dir
+        }
+        fn session_snapshot(&self) -> Result<SessionSnapshot, String> {
+            self.snap_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(SessionSnapshot {
+                uid: "own_uid_100".into(),
+                secret_key: "secret".into(),
+                imei: "imei".into(),
+                cookies: "zpw_sek=abc".into(),
+                service_map: json!({}),
+                zpw_ws: vec![],
+            })
+        }
+        fn get_setting(&self, key: &str) -> Option<String> {
+            (key == "short_uid")
+                .then(|| self.short_uid.lock().unwrap().clone())
+                .flatten()
+        }
+        fn set_setting(&self, key: &str, value: &str) {
+            if key == "short_uid" {
+                *self.short_uid.lock().unwrap() = Some(value.to_string());
+            }
+        }
+        fn emit_event(&self, event: DomainEvent) {
+            self.events.lock().unwrap().push(event);
+        }
+        fn record_group_call_log(&self, _msg: &CallHistoryMsg) -> bool {
+            false
+        }
+        fn is_one_to_one_active(&self) -> bool {
+            false
+        }
+        fn is_group_active(&self) -> bool {
+            false
+        }
+        fn core_config(&self) -> ZaloCoreConfig {
+            self.cfg_calls.fetch_add(1, Ordering::SeqCst);
+            ZaloCoreConfig::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn early_exit_self_filter_ring_ring_and_incoming_lifecycle() {
+        for (uf, un, short, expect) in [
+            ("0", "peer_1", 0u32, true),
+            ("555", "own_uid_100", 0, true),
+            ("own_uid_100", "peer_1", 0, true),
+            ("444333", "peer_1", 444333, true),
+            ("999", "peer_1", 0, false),
+        ] {
+            let ev = VoipEvent {
+                act: "request".into(),
+                call_id: Some("123".into()),
+                uid_from: uf.into(),
+                uid_n: un.into(),
+                data: json!({}),
+                params: json!({}),
+            };
+            assert_eq!(is_self_call_event(&ev, "own_uid_100", short), expect);
+        }
+
+        let dir = std::env::temp_dir().join(format!("zalo-rtc-ctrl-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let host = Arc::new(CountingHost {
+            dir: dir.clone(),
+            snap_calls: AtomicUsize::new(0),
+            cfg_calls: AtomicUsize::new(0),
+            short_uid: Mutex::new(Some("444333".into())),
+            events: Mutex::new(Vec::new()),
+        });
+        let host_dyn: Arc<dyn RtcHost> = host.clone();
+        let mgr = Arc::new(CallManager::default());
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        *mgr.event_tx.lock().unwrap() = Some(tx);
+
+        let send = |act: &str, uf: &str, un: &str, mut data: Value| {
+            if let Some(obj) = data.as_object_mut() {
+                obj.insert("uidFrom".into(), Value::String(uf.into()));
+                obj.insert("uidN".into(), Value::String(un.into()));
+            }
+            let frame = json!({"data": {"controls": [{"content": {"act_type": "voip", "act": act, "data": data.to_string()}}]}});
+            handle_ws_event(&host_dyn, &mgr, &frame);
+        };
+        let last_state = || {
+            host.events
+                .lock()
+                .unwrap()
+                .iter()
+                .rev()
+                .find_map(|e| match e {
+                    DomainEvent::CallState(s) => Some((s.state, s.call_id, s.reason.clone())),
+                    _ => None,
+                })
+        };
+
+        handle_ws_event(
+            &host_dyn,
+            &mgr,
+            &json!({"data": {"msgs": [{"uidFrom": "peer1", "idTo": "own_uid_100", "msgType": "webchat", "content": "hi"}]}}),
+        );
+        assert_eq!(
+            (
+                host.snap_calls.load(Ordering::SeqCst),
+                host.cfg_calls.load(Ordering::SeqCst)
+            ),
+            (0, 0)
+        );
+        assert!(rx.try_recv().is_err());
+
+        send(
+            "ring_ring",
+            "peer_short",
+            "peer_uid_200",
+            json!({"callId": "111222", "uidTo": 999888}),
+        );
+        for (uf, un) in [
+            ("0", "peer_uid_200"),
+            ("own_uid_100", "peer_uid_200"),
+            ("444333", "peer_uid_200"),
+            ("888777", "own_uid_100"),
+        ] {
+            send(
+                "request",
+                uf,
+                un,
+                json!({"callId": "111223", "uidTo": 777666}),
+            );
+        }
+        assert!(mgr.incoming().is_none());
+        assert!(last_state().is_none());
+        assert_eq!(host.get_setting("short_uid").as_deref(), Some("444333"));
+
+        send(
+            "request",
+            "555111",
+            "peer_uid_200",
+            json!({"callId": "333444", "uidTo": 444333, "Dname": "Alice"}),
+        );
+        let inc = mgr
+            .incoming()
+            .expect("peer request must create IncomingCall");
+        assert_eq!(
+            (inc.call_id, inc.peer_uid.as_str(), inc.our_short),
+            (333444, "peer_uid_200", 444333)
+        );
+        assert_eq!(last_state(), Some((CallState::Incoming, 333444, None)));
+
+        send("answer", "0", "own_uid_100", json!({"callId": "333444"}));
+        assert!(mgr.incoming().is_none());
+        assert_eq!(
+            last_state(),
+            Some((
+                CallState::IncomingEnded,
+                333444,
+                Some("answered_elsewhere".into())
+            ))
+        );
+
+        send(
+            "request",
+            "555111",
+            "peer_uid_200",
+            json!({"callId": "333445", "uidTo": 444333}),
+        );
+        assert!(mgr.incoming().is_some());
+        send("cancel", "0", "own_uid_100", json!({"callId": "333445"}));
+        assert!(mgr.incoming().is_none());
+        assert_eq!(last_state(), Some((CallState::IncomingEnded, 333445, None)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

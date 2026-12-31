@@ -5,9 +5,8 @@ use std::time::{Duration, Instant};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, AsyncApp, ClipboardItem, ElementId, FontWeight, Global, MouseButton,
-    SharedString, div, px,
+    SharedString, Window, div, px,
 };
-use gpui_component::text::TextView;
 use gpui_component::tooltip::Tooltip;
 use zalo_content::text::{TextCodeSegment, parse_text_code_and_vouchers};
 use zalo_domain::i18n::{Lang, t};
@@ -16,6 +15,8 @@ use zaly_state::AppRegistry;
 use crate::design::icons::{IconKind, icon};
 use crate::design::theme::Palette;
 use crate::design::tokens::{Radius, TypeScale};
+
+use super::text_select::{TrackedHtmlTextProps, render_tracked_html_text};
 
 const COPIED_BADGE_TTL: Duration = Duration::from_millis(1600);
 
@@ -99,17 +100,31 @@ fn escape_html_code(s: &str) -> String {
     out
 }
 
+pub(super) struct CodeBlockProps<'a> {
+    pub seed: u64,
+    pub seg_idx: usize,
+    pub language: Option<&'a str>,
+    pub code: &'a str,
+    pub max_w: f32,
+    pub pal: Palette,
+    pub lang: Lang,
+}
+
 /// Render a fenced code block with optional language label, selectable body, and click-to-copy header button.
 pub(super) fn render_code_block(
-    seed: u64,
-    seg_idx: usize,
-    language: Option<&str>,
-    code: &str,
-    max_w: f32,
-    pal: Palette,
-    lang: Lang,
-    cx: &App,
+    props: CodeBlockProps<'_>,
+    window: &mut Window,
+    cx: &mut App,
 ) -> AnyElement {
+    let CodeBlockProps {
+        seed,
+        seg_idx,
+        language,
+        code,
+        max_w,
+        pal,
+        lang,
+    } = props;
     let copy_key = format!("cb-{seed:x}-{seg_idx}");
     let copied = is_recently_copied(&copy_key, cx);
     let lang_badge = language
@@ -221,13 +236,19 @@ pub(super) fn render_code_block(
                 .min_w(px(0.0))
                 .px(px(10.0))
                 .py(px(7.0))
-                .child(
-                    TextView::html(code_id, code_html)
-                        .selectable(true)
-                        .text_size(pal.fs(13.0))
-                        .line_height(px(18.0))
-                        .text_color(pal.text),
-                ),
+                .child(render_tracked_html_text(
+                    TrackedHtmlTextProps {
+                        msg_idx: None,
+                        id: code_id,
+                        html: &code_html,
+                        font_px: 13.0,
+                        line_h: px(18.0),
+                        color: pal.text,
+                        pal,
+                    },
+                    window,
+                    cx,
+                )),
         )
         .into_any_element()
 }

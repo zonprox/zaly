@@ -5,6 +5,7 @@ use std::sync::Arc;
 use gpui::{App, AsyncApp};
 use zalo_domain::i18n::t;
 use zalo_domain::model as domain;
+use zalo_domain::ports::platform::NotificationPort as _;
 
 use crate::AppRegistry;
 use crate::actions::chat_draft::{
@@ -135,7 +136,9 @@ pub fn load_threads(cx: &mut App) {
 
     cx.spawn(async move |cx: &mut AsyncApp| {
         let engine = Arc::clone(&reg.engine);
-        let res = spawn_bg(async move { engine.messaging().threads().await }).await;
+        let res = spawn_bg(async move { engine.messaging().threads().await })
+            .await
+            .map_err(|e| e.to_string());
         match res {
             Ok(Ok(mut threads)) => {
                 cx.update(|cx| {
@@ -161,7 +164,7 @@ pub fn load_threads(cx: &mut App) {
                     }
                 });
             }
-            Ok(Err(err)) => {
+            Ok(Err(err)) | Err(err) => {
                 cx.update(|cx| {
                     if guard.is_valid(reg.session.read(cx)) {
                         let rerun = reg.conversation.update(cx, |c, cx| {
@@ -173,25 +176,6 @@ pub fn load_threads(cx: &mut App) {
                         });
                         let rate_limited = crate::actions::is_rate_limit_error(&err);
                         reg.show_toast(err, true, cx);
-                        if rerun && !rate_limited {
-                            load_threads(cx);
-                        }
-                    }
-                });
-            }
-            Err(err) => {
-                cx.update(|cx| {
-                    if guard.is_valid(reg.session.read(cx)) {
-                        let rerun = reg.conversation.update(cx, |c, cx| {
-                            c.loading_threads = false;
-                            let pending = c.threads_refresh_pending;
-                            c.threads_refresh_pending = false;
-                            cx.notify();
-                            pending
-                        });
-                        let msg = err.to_string();
-                        let rate_limited = crate::actions::is_rate_limit_error(&msg);
-                        reg.show_toast(msg, true, cx);
                         if rerun && !rate_limited {
                             load_threads(cx);
                         }
@@ -391,7 +375,9 @@ fn select_thread_inner(tid: String, flash_ts: i64, cx: &mut App) {
             c.has_older = true;
             c.has_newer = false;
             c.load_older_busy = false;
+            c.load_older_tid = None;
             c.load_newer_busy = false;
+            c.load_newer_tid = None;
             c.at_bottom = true;
             c.unread_below = 0;
             c.select_mode = false;
@@ -453,7 +439,9 @@ fn load_chat_inner(tid: String, scroll_bottom: bool, cx: &mut App) {
     cx.spawn(async move |cx: &mut AsyncApp| {
         let engine = Arc::clone(&reg.engine);
         let tid_bg = tid.clone();
-        let res = spawn_bg(async move { engine.messaging().history(&tid_bg).await }).await;
+        let res = spawn_bg(async move { engine.messaging().history(&tid_bg).await })
+            .await
+            .map_err(|e| e.to_string());
         match res {
             Ok(Ok(msgs)) => {
                 cx.update(|cx| {
@@ -463,7 +451,7 @@ fn load_chat_inner(tid: String, scroll_bottom: bool, cx: &mut App) {
                     apply_loaded_messages(&reg, &tid, seq, msgs, scroll_bottom, cx);
                 });
             }
-            Ok(Err(err)) => {
+            Ok(Err(err)) | Err(err) => {
                 cx.update(|cx| {
                     if guard.is_valid(reg.session.read(cx)) {
                         reg.chat.update(cx, |c, cx| {
@@ -473,19 +461,6 @@ fn load_chat_inner(tid: String, scroll_bottom: bool, cx: &mut App) {
                             }
                         });
                         reg.show_toast(err, true, cx);
-                    }
-                });
-            }
-            Err(err) => {
-                cx.update(|cx| {
-                    if guard.is_valid(reg.session.read(cx)) {
-                        reg.chat.update(cx, |c, cx| {
-                            if c.chat_seq == seq {
-                                c.loading_chat = false;
-                                cx.notify();
-                            }
-                        });
-                        reg.show_toast(err.to_string(), true, cx);
                     }
                 });
             }
@@ -632,6 +607,71 @@ fn refresh_active_thread_receipts(reg: &AppRegistry, tid: String, seq: u64, cx: 
     .detach();
 }
 
+pub(crate) fn apply_history_page_outcome(
+    c: &mut crate::stores::ChatStore,
+    is_older: bool,
+    tid: &str,
+    seq: u64,
+    active_now: Option<&str>,
+    res: Result<Result<Vec<domain::Message>, String>, String>,
+) -> (bool, Option<usize>, Option<String>) {
+    let (busy, slot_tid) = if is_older {
+        (&mut c.load_older_busy, &mut c.load_older_tid)
+    } else {
+        (&mut c.load_newer_busy, &mut c.load_newer_tid)
+    };
+    if c.chat_seq != seq || active_now != Some(tid) {
+        if slot_tid
+            .as_ref()
+            .is_some_and(|(t, s)| t == tid && *s == seq)
+            && active_now == Some(tid)
+        {
+            *busy = false;
+            *slot_tid = None;
+            return (true, None, None);
+        }
+        return (false, None, None);
+    }
+    if slot_tid
+        .as_ref()
+        .is_some_and(|(t, s)| t == tid && *s == seq)
+    {
+        *slot_tid = None;
+    }
+    *busy = false;
+    match res {
+        Ok(Ok(page)) => {
+            let before_len = c.messages.len();
+            let added_count = page.len();
+            if !page.is_empty() {
+                if is_older {
+                    let mut merged = page;
+                    merged.append(&mut c.messages);
+                    dedupe_messages(&mut merged);
+                    c.messages = merged;
+                } else {
+                    c.messages.extend(page);
+                    dedupe_messages(&mut c.messages);
+                    if !c.select_mode {
+                        trim_messages_vec_to_window(&mut c.messages, MSG_WINDOW_KEEP);
+                    }
+                }
+                c.prune_selected_msgs();
+            }
+            if is_older {
+                c.has_older = added_count >= 15;
+                let anchor = (c.messages.len() > before_len)
+                    .then(|| added_count.min(c.messages.len().saturating_sub(1)));
+                (true, anchor, None)
+            } else {
+                c.has_newer = added_count >= 15;
+                (true, None, None)
+            }
+        }
+        Ok(Err(e)) | Err(e) => (true, None, Some(e)),
+    }
+}
+
 pub fn load_older(cx: &mut App) {
     let reg = AppRegistry::cloned(cx);
     if !reg.logged_in(cx) {
@@ -651,7 +691,7 @@ pub fn load_older(cx: &mut App) {
             return None;
         }
         c.load_older_busy = true;
-        c.load_older_tid = Some(tid.clone());
+        c.load_older_tid = Some((tid.clone(), c.chat_seq));
         cx.notify();
         Some((before_ts, c.chat_seq))
     });
@@ -664,53 +704,28 @@ pub fn load_older(cx: &mut App) {
         let tid_bg = tid.clone();
         let res =
             spawn_bg(async move { engine.messaging().history_before(&tid_bg, before_ts).await })
-                .await;
+                .await
+                .map_err(|e| e.to_string());
         cx.update(|cx| {
             if !guard.is_valid(reg.session.read(cx)) {
                 return;
             }
             let active_now = reg.conversation.read(cx).active.clone();
-            match res {
-                Ok(Ok(older)) => {
-                    reg.chat.update(cx, |c, cx| {
-                        if c.chat_seq != seq || active_now.as_deref() != Some(tid.as_str()) {
-                            c.load_older_busy = false;
-                            return;
-                        }
-                        let before_len = c.messages.len();
-                        let added_count = older.len();
-                        if !older.is_empty() {
-                            let mut merged = older;
-                            merged.append(&mut c.messages);
-                            dedupe_messages(&mut merged);
-                            c.messages = merged;
-                            c.prune_selected_msgs();
-                        }
-                        c.has_older = added_count >= 15;
-                        c.load_older_busy = false;
-                        if c.messages.len() > before_len {
-                            let anchor = added_count.min(c.messages.len().saturating_sub(1));
-                            c.scroll_seq = c.scroll_seq.wrapping_add(1);
-                            c.scroll_request = Some(ChatScrollRequest::ToIndex(anchor));
-                            cx.emit(AppEvent::ScrollChatToIndex(anchor));
-                        }
-                        cx.notify();
-                    });
+            let toast_err = reg.chat.update(cx, |c, cx| {
+                let (notify, anchor, err) =
+                    apply_history_page_outcome(c, true, &tid, seq, active_now.as_deref(), res);
+                if let Some(idx) = anchor {
+                    c.scroll_seq = c.scroll_seq.wrapping_add(1);
+                    c.scroll_request = Some(ChatScrollRequest::ToIndex(idx));
+                    cx.emit(AppEvent::ScrollChatToIndex(idx));
                 }
-                Ok(Err(e)) => {
-                    reg.chat.update(cx, |c, cx| {
-                        c.load_older_busy = false;
-                        cx.notify();
-                    });
-                    reg.show_toast(e, true, cx);
+                if notify {
+                    cx.notify();
                 }
-                Err(e) => {
-                    reg.chat.update(cx, |c, cx| {
-                        c.load_older_busy = false;
-                        cx.notify();
-                    });
-                    reg.show_toast(e.to_string(), true, cx);
-                }
+                err
+            });
+            if let Some(err) = toast_err {
+                reg.show_toast(err, true, cx);
             }
         });
     })
@@ -736,7 +751,7 @@ pub fn load_newer(cx: &mut App) {
             return None;
         }
         c.load_newer_busy = true;
-        c.load_newer_tid = Some(tid.clone());
+        c.load_newer_tid = Some((tid.clone(), c.chat_seq));
         cx.notify();
         Some((after_ts, c.chat_seq))
     });
@@ -749,47 +764,23 @@ pub fn load_newer(cx: &mut App) {
         let tid_bg = tid.clone();
         let res =
             spawn_bg(async move { engine.messaging().history_newer(&tid_bg, after_ts).await })
-                .await;
+                .await
+                .map_err(|e| e.to_string());
         cx.update(|cx| {
             if !guard.is_valid(reg.session.read(cx)) {
                 return;
             }
             let active_now = reg.conversation.read(cx).active.clone();
-            match res {
-                Ok(Ok(newer)) => {
-                    reg.chat.update(cx, |c, cx| {
-                        if c.chat_seq != seq || active_now.as_deref() != Some(tid.as_str()) {
-                            c.load_newer_busy = false;
-                            return;
-                        }
-                        let added_count = newer.len();
-                        if !newer.is_empty() {
-                            c.messages.extend(newer);
-                            dedupe_messages(&mut c.messages);
-                            if !c.select_mode {
-                                trim_messages_vec_to_window(&mut c.messages, MSG_WINDOW_KEEP);
-                            }
-                            c.prune_selected_msgs();
-                        }
-                        c.has_newer = added_count >= 15;
-                        c.load_newer_busy = false;
-                        cx.notify();
-                    });
+            let toast_err = reg.chat.update(cx, |c, cx| {
+                let (notify, _, err) =
+                    apply_history_page_outcome(c, false, &tid, seq, active_now.as_deref(), res);
+                if notify {
+                    cx.notify();
                 }
-                Ok(Err(e)) => {
-                    reg.chat.update(cx, |c, cx| {
-                        c.load_newer_busy = false;
-                        cx.notify();
-                    });
-                    reg.show_toast(e, true, cx);
-                }
-                Err(e) => {
-                    reg.chat.update(cx, |c, cx| {
-                        c.load_newer_busy = false;
-                        cx.notify();
-                    });
-                    reg.show_toast(e.to_string(), true, cx);
-                }
+                err
+            });
+            if let Some(err) = toast_err {
+                reg.show_toast(err, true, cx);
             }
         });
     })
@@ -820,6 +811,7 @@ pub fn clear_unread(tid: &str, cx: &mut App) {
     if changed {
         reg.sync_unread_badge(cx);
     }
+    reg.platform.dismiss_read_threads(&[tid.to_string()]);
 
     let settings = reg.settings.read(cx).shell_settings.clone();
     let hide_delivered = settings.hide_delivered;
@@ -915,7 +907,9 @@ pub fn open_direct_chat(tid: String, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use super::is_self_uid_target;
+    use super::{apply_history_page_outcome, is_self_uid_target};
+    use crate::stores::ChatStore;
+    use zalo_domain::model as domain;
 
     #[test]
     fn self_chat_and_friend_guard_matches_own_uid_but_allows_distinct_cloud_or_peer_ids() {
@@ -924,5 +918,65 @@ mod tests {
         assert!(!is_self_uid_target("", ""));
         assert!(!is_self_uid_target("1001", "4511173271240897382"));
         assert!(!is_self_uid_target("1001", "1002"));
+    }
+
+    #[test]
+    fn late_load_older_and_newer_responses_ignore_stale_thread_and_reentry() {
+        let mut store = ChatStore::new();
+        store.chat_seq = 2;
+        store.load_older_busy = true;
+        store.load_older_tid = Some(("thread-B".into(), 2));
+        store.load_newer_busy = true;
+        store.load_newer_tid = Some(("thread-B".into(), 2));
+        store.messages.push(domain::Message {
+            id: "b1".into(),
+            ts: 500,
+            ..Default::default()
+        });
+
+        // Stale Ok(Err) and Err responses from thread-A (seq 1) must NOT clear thread-B flags or emit toast.
+        for is_older in [true, false] {
+            for res in [Ok(Err("network failed".into())), Err("join failed".into())] {
+                let (notify, anchor, toast) = apply_history_page_outcome(
+                    &mut store,
+                    is_older,
+                    "thread-A",
+                    1,
+                    Some("thread-B"),
+                    res,
+                );
+                assert!(!notify && anchor.is_none() && toast.is_none());
+            }
+        }
+        assert!(store.load_older_busy && store.load_newer_busy);
+
+        // A -> B -> A re-entry: on thread-A (seq 3), a late seq=1 response for thread-A must not clear seq=3.
+        store.chat_seq = 3;
+        store.load_older_tid = Some(("thread-A".into(), 3));
+        store.load_newer_tid = Some(("thread-A".into(), 3));
+        let (n_re, _, t_re) = apply_history_page_outcome(
+            &mut store,
+            true,
+            "thread-A",
+            1,
+            Some("thread-A"),
+            Ok(Err("stale err".into())),
+        );
+        assert!(!n_re && t_re.is_none());
+        assert!(store.load_older_busy);
+        assert_eq!(store.load_older_tid, Some(("thread-A".into(), 3)));
+
+        // Matching thread-A (seq 3) error clears busy/tid and returns toast.
+        let (notify_ok, _, toast_ok) = apply_history_page_outcome(
+            &mut store,
+            true,
+            "thread-A",
+            3,
+            Some("thread-A"),
+            Ok(Err("actual error".into())),
+        );
+        assert!(notify_ok);
+        assert_eq!(toast_ok.as_deref(), Some("actual error"));
+        assert!(!store.load_older_busy && store.load_older_tid.is_none());
     }
 }

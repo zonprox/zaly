@@ -14,7 +14,7 @@
 | **Data Dir** | `$XDG_DATA_HOME/vn.muoi.zaly` | `%APPDATA%\vn.muoi.zaly` | `~/Library/Application Support/vn.muoi.zaly` |
 | **Camera Capture** | `ffmpeg -f v4l2` (auto IR filter via sysfs/v4l2) | `ffmpeg -f dshow` (auto IR filter + UVC scaling) | `ffmpeg -f avfoundation` (`nv12` with `uyvy422` fallback) |
 | **Screen Share** | `xdg-desktop-portal` ScreenCast (PipeWire/GStreamer) + `x11grab` fallback | `ffmpeg -f gdigrab -i desktop` | `ffmpeg -f avfoundation` (`Capture screen 0`) |
-| **Sound Playback** | `gst-play-1.0` / `pw-play` / `paplay` / `aplay` | Windows MCI (`winmm.dll`) / `ffplay` (`CREATE_NO_WINDOW`) | `afplay` |
+| **Sound Playback** | `pw-play` (`--media-role=Notification\|Phone\|Music`) / `gst-play-1.0` / `paplay` / `aplay` | Windows MCI (`winmm.dll`) / `ffplay` (`CREATE_NO_WINDOW`) | `afplay` |
 | **Auto-Updater** | Atomic `rename()` on `.AppImage` / portable binary | Atomic `.old` swap + `.zip` extraction (`CREATE_NO_WINDOW`) | `.app.tar.gz` bundle swap + `open -n` |
 
 ---
@@ -56,7 +56,7 @@ Pass `--no-build` to reuse an existing `target/release/zaly` binary (`cargo xtas
 3. Build (`apps/zaly-desktop/build.rs` embeds `packaging/windows/zaly.rc` with `#pragma code_page(65001)` + `VS_VERSION_INFO` and `assets/branding/zaly.ico` into `zaly.exe` via `embed-resource`, paired with `gpui`'s built-in `asInvoker`, `PerMonitorV2`, `SegmentHeap`, and Windows 10/11 `supportedOS` application manifest with zero duplicate `RT_MANIFEST`; Windows release builds keep `strip = "none"` to preserve clean PE metadata):
    ```powershell
    cargo build --release --bin zaly
-   & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DMyAppVersion=0.1.0" "packaging\windows\zaly.iss"
+   & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DMyAppVersion=0.2.0" "packaging\windows\zaly.iss"
    ```
    CI produces **both** `Zaly-Setup-x64.exe` (non-solid `zip/9`, bilingual English/Vietnamese user-level install into `%LOCALAPPDATA%\Programs\Zaly` with `LICENSE` pre-install info, Start Menu/Desktop shortcuts, and Uninstaller/autostart cleanup — zero UAC required) **and** `zaly-windows-x64.zip` (Portable + Auto-Updater payload).
 
@@ -81,4 +81,4 @@ Pass `--no-build` to reuse an existing `target/release/zaly` binary (`cargo xtas
 3. **Manual test run (`workflow_dispatch`):**
    - Open **Actions → Cross-Platform Release → Run workflow** and select target platforms to build and upload workflow artifacts for verification without signing or publishing a GitHub Release (`UPDATER_SIGNING_KEY` is never exposed outside `v*` tag releases).
 4. **Official release (`v*` tag):**
-   - Push a `v*` tag (e.g. `git tag v0.1.0 && git push origin v0.1.0`) to build all platforms with `ZALY_UPDATER_PUBKEY` embedded, verify via `ring` that `UPDATER_SIGNING_KEY` matches `UPDATER_PUBLIC_KEY`, generate signed `latest.json` + `SHA256SUMS.txt` (`cargo xtask release-manifest --require-signing`), and publish the GitHub Release automatically.
+   - Push a `v*` tag (e.g. `git tag v0.2.0 && git push origin v0.2.0`) to build all platforms with `ZALY_UPDATER_PUBKEY` embedded, verify via `ring` that `UPDATER_SIGNING_KEY` matches `UPDATER_PUBLIC_KEY`, generate signed `latest.json` + `SHA256SUMS.txt` (`cargo xtask release-manifest --require-signing`), and publish the GitHub Release automatically.

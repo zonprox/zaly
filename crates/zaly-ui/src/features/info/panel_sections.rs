@@ -16,10 +16,32 @@ use crate::design::primitives::avatar::{
 use crate::design::primitives::modal_frame::action_btn;
 use crate::design::primitives::privacy::{AntiPeekFlags, mask_text_dots};
 use crate::design::theme::Palette;
-use crate::design::tokens::Radius;
+use crate::design::tokens::{Elevation, Layout, Radius};
 
 use super::identity_sub;
 use super::panel::{ClickHandler, InfoPanelView, SectionHeadProps};
+
+const MIN_CHAT_VIEWPORT_W: f32 = 380.0;
+
+pub(crate) fn clamp_info_panel_width(desired: f32, live_vw: f32, sidebar_collapsed: bool) -> f32 {
+    let base = if desired.is_finite() {
+        desired
+    } else {
+        domain::settings::INFO_PANEL_DEFAULT_W
+    };
+    let max_for_chat = if live_vw > 100.0 {
+        let chrome_w = if sidebar_collapsed {
+            Layout::SHELL_PAD * 2.0 + Layout::SHELL_GAP
+        } else {
+            Layout::SHELL_PAD * 2.0 + Layout::RAIL_W + Layout::SIDEBAR_W + Layout::SHELL_GAP * 3.0
+        };
+        (live_vw - chrome_w - MIN_CHAT_VIEWPORT_W).max(domain::settings::INFO_PANEL_MIN_W)
+    } else {
+        domain::settings::INFO_PANEL_MAX_W
+    };
+    let upper = domain::settings::INFO_PANEL_MAX_W.min(max_for_chat);
+    base.clamp(domain::settings::INFO_PANEL_MIN_W, upper)
+}
 
 pub(super) struct PanelHeroProps<'a> {
     pub tid: &'a str,
@@ -36,6 +58,7 @@ impl InfoPanelView {
     pub(super) fn render_media_preview_section(
         &self,
         photos: &[domain::MediaPhoto],
+        avail_w: f32,
         lang: Lang,
         pal: Palette,
         cx: &mut Context<Self>,
@@ -69,7 +92,7 @@ impl InfoPanelView {
             } else {
                 let view_all_ph = cx.entity().clone();
                 sec_media = sec_media
-                    .child(self.render_photo_grid_3col(photos, 6, pal, cx))
+                    .child(self.render_adaptive_photo_grid(photos, 6, avail_w, pal, cx))
                     .child(
                         div()
                             .id("info-see-all-ph")
@@ -642,5 +665,231 @@ impl InfoPanelView {
             });
 
         (identity.into_any_element(), quick_row.into_any_element())
+    }
+
+    pub(super) fn handle_resize_move(
+        &mut self,
+        mx: f32,
+        pressed_left: bool,
+        live_vw: f32,
+        sidebar_collapsed: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((start_x, start_w)) = self.dragging_width else {
+            return;
+        };
+        let next_w = clamp_info_panel_width(start_w + (start_x - mx), live_vw, sidebar_collapsed);
+        if !pressed_left {
+            self.dragging_width = None;
+            self.live_width = None;
+            let _ = AppRegistry::cloned(cx).update_shell_settings(
+                &domain::settings::ShellSettingsPatch {
+                    info_panel_width: Some(next_w),
+                    ..Default::default()
+                },
+                cx,
+            );
+        } else {
+            self.live_width = Some(next_w);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn finish_resize_drag(
+        &mut self,
+        mx: f32,
+        live_vw: f32,
+        sidebar_collapsed: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((start_x, start_w)) = self.dragging_width.take() else {
+            return;
+        };
+        let final_w = self.live_width.take().unwrap_or_else(|| {
+            clamp_info_panel_width(start_w + (start_x - mx), live_vw, sidebar_collapsed)
+        });
+        let _ = AppRegistry::cloned(cx).update_shell_settings(
+            &domain::settings::ShellSettingsPatch {
+                info_panel_width: Some(final_w),
+                ..Default::default()
+            },
+            cx,
+        );
+        cx.notify();
+    }
+
+    pub(super) fn finalize_panel_container(
+        &self,
+        panel: gpui::Stateful<gpui::Div>,
+        info_w: f32,
+        is_overlay: bool,
+        live_vw: f32,
+        sidebar_collapsed: bool,
+        pal: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let ent_move = cx.entity().clone();
+        let ent_up = cx.entity().clone();
+        let dragging_now = self.dragging_width.is_some();
+        panel
+            .relative()
+            .w(px(info_w))
+            .h_full()
+            .flex_shrink_0()
+            .rounded(px(Radius::PANEL))
+            .bg(pal.bg2)
+            .border_1()
+            .border_color(if is_overlay {
+                pal.border_strong
+            } else {
+                pal.border
+            })
+            .when(is_overlay, |d| {
+                d.shadow(Elevation::floating_panel(pal.is_dark))
+            })
+            .overflow_hidden()
+            .flex()
+            .flex_col()
+            .when(!is_overlay, |d| {
+                d.on_mouse_move(cx.listener(move |this, ev: &gpui::MouseMoveEvent, _, cx| {
+                    if this.dragging_width.is_some() {
+                        let mx = f32::from(ev.position.x);
+                        let pressed_left = ev.pressed_button == Some(gpui::MouseButton::Left);
+                        this.handle_resize_move(mx, pressed_left, live_vw, sidebar_collapsed, cx);
+                    }
+                }))
+                .on_mouse_up(
+                    gpui::MouseButton::Left,
+                    cx.listener(move |this, ev: &gpui::MouseUpEvent, _, cx| {
+                        if this.dragging_width.is_some() {
+                            this.finish_resize_drag(
+                                f32::from(ev.position.x),
+                                live_vw,
+                                sidebar_collapsed,
+                                cx,
+                            );
+                        }
+                    }),
+                )
+                .child(
+                    div()
+                        .id("info-panel-resize-handle")
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left_0()
+                        .w(px(6.0))
+                        .cursor_col_resize()
+                        .hover(move |s| s.bg(pal.accent_alpha(0.35)))
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(move |this, ev: &gpui::MouseDownEvent, _window, cx| {
+                                cx.stop_propagation();
+                                if ev.click_count >= 2 {
+                                    this.dragging_width = None;
+                                    this.live_width = None;
+                                    let reset_w = clamp_info_panel_width(
+                                        domain::settings::INFO_PANEL_DEFAULT_W,
+                                        live_vw,
+                                        sidebar_collapsed,
+                                    );
+                                    let _ = AppRegistry::cloned(cx).update_shell_settings(
+                                        &domain::settings::ShellSettingsPatch {
+                                            info_panel_width: Some(reset_w),
+                                            ..Default::default()
+                                        },
+                                        cx,
+                                    );
+                                    cx.notify();
+                                } else {
+                                    let mx = f32::from(ev.position.x);
+                                    this.dragging_width = Some((mx, info_w));
+                                    this.live_width = Some(info_w);
+                                    cx.notify();
+                                }
+                            }),
+                        ),
+                )
+                .when(dragging_now, |d| {
+                    d.child(
+                        gpui::canvas(
+                            |_, _, _| {},
+                            move |_, _, window, _| {
+                                let em = ent_move.clone();
+                                window.on_mouse_event(
+                                    move |ev: &gpui::MouseMoveEvent, phase, _, cx| {
+                                        if phase != gpui::DispatchPhase::Capture
+                                            || em.read(cx).dragging_width.is_none()
+                                        {
+                                            return;
+                                        }
+                                        let mx = f32::from(ev.position.x);
+                                        let pressed_left =
+                                            ev.pressed_button == Some(gpui::MouseButton::Left);
+                                        em.update(cx, |this, cx| {
+                                            this.handle_resize_move(
+                                                mx,
+                                                pressed_left,
+                                                live_vw,
+                                                sidebar_collapsed,
+                                                cx,
+                                            );
+                                        });
+                                    },
+                                );
+                                let eu = ent_up.clone();
+                                window.on_mouse_event(
+                                    move |ev: &gpui::MouseUpEvent, phase, _, cx| {
+                                        if phase != gpui::DispatchPhase::Capture
+                                            || ev.button != gpui::MouseButton::Left
+                                            || eu.read(cx).dragging_width.is_none()
+                                        {
+                                            return;
+                                        }
+                                        let mx = f32::from(ev.position.x);
+                                        eu.update(cx, |this, cx| {
+                                            this.finish_resize_drag(
+                                                mx,
+                                                live_vw,
+                                                sidebar_collapsed,
+                                                cx,
+                                            );
+                                        });
+                                    },
+                                );
+                            },
+                        )
+                        .absolute()
+                        .size(px(0.0)),
+                    )
+                })
+            })
+            .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clamp_info_panel_width;
+    use zalo_domain::model::settings::{INFO_PANEL_DEFAULT_W, INFO_PANEL_MAX_W, INFO_PANEL_MIN_W};
+
+    #[test]
+    fn clamp_info_panel_width_respects_bounds_and_min_chat_viewport() {
+        assert_eq!(
+            clamp_info_panel_width(f32::NAN, 1440.0, false),
+            INFO_PANEL_DEFAULT_W
+        );
+        assert_eq!(
+            clamp_info_panel_width(180.0, 1440.0, false),
+            INFO_PANEL_MIN_W
+        );
+        assert_eq!(
+            clamp_info_panel_width(900.0, 1600.0, false),
+            INFO_PANEL_MAX_W
+        );
+        // At 1160px with sidebar open (400px chrome + 380px min chat), max info width is 380px.
+        assert_eq!(clamp_info_panel_width(640.0, 1160.0, false), 380.0);
+        // With sidebar collapsed (24px chrome + 380px min chat), full 640px fits cleanly.
+        assert_eq!(clamp_info_panel_width(640.0, 1160.0, true), 640.0);
     }
 }

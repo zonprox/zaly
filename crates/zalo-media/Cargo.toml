@@ -22,6 +22,9 @@ cpal.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 image = { workspace = true, features = ["png", "jpeg", "webp", "gif", "bmp"] }
+fast_image_resize.workspace = true
+zune-core.workspace = true
+zune-jpeg.workspace = true
 jxl-oxide.workspace = true
 qrcode.workspace = true
 hayro.workspace = true

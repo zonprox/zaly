@@ -9,13 +9,13 @@ use zalo_content::text::bank_card::{
     VIETQR_URI_SCHEME, vietqr_payload_from_uri, vietqr_safe_filename,
 };
 use zalo_domain::model::LocalFileRow;
+use zalo_domain::model::media::MediaFailureKind;
 
 use super::image_fetch::{ImgHit, img_cache_key, img_hit, img_record};
 use super::{
     MAX_DOWNLOAD_IMAGE_BYTES, cache_key, infer_media_kind, is_safe_zasset_filename,
-    is_zalo_cookie_host, legacy_cache_key, legacy_short_key_hash, local_saved_path, media_file_key,
-    nonce, normalize_width, now_ms, photo_host_allowed, sanitize_download_name,
-    sanitize_thread_dir, short_key_hash,
+    legacy_cache_key, legacy_short_key_hash, local_saved_path, media_file_key, nonce,
+    normalize_width, now_ms, sanitize_download_name, sanitize_thread_dir, short_key_hash,
 };
 use crate::context::EngineContext;
 
@@ -108,6 +108,29 @@ async fn write_bytes_atomic(dest_path: &Path, bytes: &[u8]) -> Result<u64, Strin
     Ok(bytes.len() as u64)
 }
 
+async fn try_read_local_vault_image(ctx: &EngineContext, url: &str) -> Option<Vec<u8>> {
+    let fk = media_file_key(url);
+    let local_row = ctx.db.lookup_local_file(&fk)?;
+    let bytes = tokio::fs::read(&local_row.local_path).await.ok()?;
+    if bytes.is_empty() {
+        return None;
+    }
+    if is_native_image_bytes(&bytes) {
+        return Some(bytes);
+    }
+    if zalo_media::video::mp4::is_supported_video_header(&bytes) {
+        let local_p = PathBuf::from(&local_row.local_path);
+        if let Ok(Ok(png)) = tokio::task::spawn_blocking(move || {
+            zalo_media::video::mp4::extract_mp4_poster_png(&local_p, 720).map_err(|e| e.to_string())
+        })
+        .await
+        {
+            return Some(png);
+        }
+    }
+    None
+}
+
 pub(crate) async fn photo_raw(ctx: &EngineContext, url: &str) -> Result<Vec<u8>, String> {
     if url.trim().starts_with(VIETQR_URI_SCHEME) {
         return render_vietqr_png_async(url, 512).await;
@@ -131,28 +154,8 @@ pub(crate) async fn photo_raw(ctx: &EngineContext, url: &str) -> Result<Vec<u8>,
             return Ok(bytes);
         }
     }
-
-    // Offline fallback: if this URL is already saved in the account's local file vault
-    // (including pinned anti-recall media), read directly from local disk before touching CDN.
-    let fk = media_file_key(url);
-    if let Some(local_row) = ctx.db.lookup_local_file(&fk)
-        && let Ok(bytes) = tokio::fs::read(&local_row.local_path).await
-        && !bytes.is_empty()
-    {
-        if is_native_image_bytes(&bytes) {
-            return Ok(bytes);
-        }
-        if zalo_media::video::mp4::is_supported_video_header(&bytes) {
-            let local_p = PathBuf::from(&local_row.local_path);
-            if let Ok(Ok(png)) = tokio::task::spawn_blocking(move || {
-                zalo_media::video::mp4::extract_mp4_poster_png(&local_p, 720)
-                    .map_err(|e| e.to_string())
-            })
-            .await
-            {
-                return Ok(png);
-            }
-        }
+    if let Some(bytes) = try_read_local_vault_image(ctx, url).await {
+        return Ok(bytes);
     }
 
     let lock = photo_raw_lock(ctx, &key);
@@ -165,38 +168,24 @@ pub(crate) async fn photo_raw(ctx: &EngineContext, url: &str) -> Result<Vec<u8>,
             return Ok(bytes);
         }
     }
-
-    // Offline fallback: if this URL is already saved in the account's local file vault
-    // (including pinned anti-recall media), read directly from local disk before touching CDN.
-    let fk = media_file_key(url);
-    if let Some(local_row) = ctx.db.lookup_local_file(&fk)
-        && let Ok(bytes) = tokio::fs::read(&local_row.local_path).await
-        && !bytes.is_empty()
-    {
-        if is_native_image_bytes(&bytes) {
-            return Ok(bytes);
-        }
-        if zalo_media::video::mp4::is_supported_video_header(&bytes) {
-            let local_p = PathBuf::from(&local_row.local_path);
-            if let Ok(Ok(png)) = tokio::task::spawn_blocking(move || {
-                zalo_media::video::mp4::extract_mp4_poster_png(&local_p, 720)
-                    .map_err(|e| e.to_string())
-            })
-            .await
-            {
-                return Ok(png);
-            }
-        }
+    if let Some(bytes) = try_read_local_vault_image(ctx, url).await {
+        return Ok(bytes);
     }
 
     let _ = tokio::fs::create_dir_all(&dir).await;
 
     let client = ctx.http_pool.media_download()?;
-    let resp = client
-        .get(fetch_url)
-        .send()
-        .await
-        .map_err(|e| e.to_string())?;
+    let resp = send_media_with_redirects(
+        ctx,
+        &client,
+        reqwest::Method::GET,
+        &parsed,
+        false,
+        true,
+        None,
+    )
+    .await
+    .map_err(MediaSendError::into_message)?;
     if !resp.status().is_success() {
         return Err(map_http_download_error(
             ctx.lang(),
@@ -204,7 +193,6 @@ pub(crate) async fn photo_raw(ctx: &EngineContext, url: &str) -> Result<Vec<u8>,
             "image download failed",
         ));
     }
-    validate_media_response_url(resp.url())?;
     let ctype = resp
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
@@ -247,7 +235,7 @@ pub(crate) async fn photo_raw(ctx: &EngineContext, url: &str) -> Result<Vec<u8>,
             let decoded = zalo_media::image::decode_image_path(&tmp).map_err(|e| e.to_string());
             let _ = std::fs::remove_file(&tmp);
             let img = decoded?;
-            zalo_media::image::encode_fast_png_bytes(&img).map_err(|e| e.to_string())
+            super::thumb_cache::encode_photo_for_disk(&img)
         })
         .await
         .map_err(|e| e.to_string())??
@@ -297,25 +285,23 @@ pub(crate) async fn photo_thumb(
         .map_err(|e| e.to_string())?;
     let key = cache_key(fetch_url, w);
     let legacy_key = legacy_cache_key(fetch_url, w);
-    let out = dir.join(format!("{key}-{w}.png"));
-    if let Ok(md) = tokio::fs::metadata(&out).await
-        && md.len() > 0
+    if let Some(existing) = super::thumb_cache::find_existing_thumb_path(&dir, &key, &legacy_key, w)
     {
-        return Ok(out);
-    }
-    let legacy_out = dir.join(format!("{legacy_key}-{w}.png"));
-    if let Ok(md) = tokio::fs::metadata(&legacy_out).await
-        && md.len() > 0
-    {
-        return Ok(legacy_out);
+        return Ok(existing);
     }
 
     let client = ctx.http_pool.media_download()?;
-    let resp = client
-        .get(fetch_url)
-        .send()
-        .await
-        .map_err(|e| e.to_string())?;
+    let resp = send_media_with_redirects(
+        ctx,
+        &client,
+        reqwest::Method::GET,
+        &parsed,
+        false,
+        true,
+        None,
+    )
+    .await
+    .map_err(MediaSendError::into_message)?;
     if !resp.status().is_success() {
         return Err(map_http_download_error(
             ctx.lang(),
@@ -323,7 +309,6 @@ pub(crate) async fn photo_thumb(
             "image download failed",
         ));
     }
-    validate_media_response_url(resp.url())?;
     let ctype = resp
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
@@ -339,53 +324,50 @@ pub(crate) async fn photo_thumb(
         .map_err(|e| e.to_string())?;
 
     let is_mp4 = zalo_media::video::mp4::is_supported_video_header(&bytes);
-    let out_tmp = dir.join(format!("{key}-{w}-{}.png.tmp", nonce()));
+    let out_tmp = dir.join(format!("{key}-{w}-{}.thumb.tmp", nonce()));
     let tmp_for_task = tmp.clone();
     let out_for_task = out_tmp.clone();
-    let res = tokio::task::spawn_blocking(move || -> Result<(), String> {
+    let res = tokio::task::spawn_blocking(move || -> Result<&'static str, String> {
         if is_mp4 {
             let png = zalo_media::video::mp4::extract_mp4_poster_png(&tmp_for_task, w)
                 .map_err(|e| e.to_string())?;
-            return std::fs::write(&out_for_task, png).map_err(|e| e.to_string());
+            std::fs::write(&out_for_task, png).map_err(|e| e.to_string())?;
+            return Ok("png");
         }
-        let img = zalo_media::image::decode_image_path(&tmp_for_task).map_err(|e| e.to_string())?;
-        let final_img = if img.width() <= w {
-            img
-        } else {
-            let filter = if w <= 256 {
-                image::imageops::FilterType::Triangle
-            } else {
-                image::imageops::FilterType::CatmullRom
-            };
-            img.resize(w, u32::MAX, filter)
-        };
-        let png =
-            zalo_media::image::encode_fast_png_bytes(&final_img).map_err(|e| e.to_string())?;
-        std::fs::write(&out_for_task, png).map_err(|e| e.to_string())
+        let img = zalo_media::decode_image_path(&tmp_for_task).map_err(|e| e.to_string())?;
+        let final_img = zalo_media::resize_thumbnail_exact_simd(&img, w);
+        let (ext, encoded) = super::thumb_cache::encode_thumb_for_disk(&final_img)?;
+        std::fs::write(&out_for_task, encoded).map_err(|e| e.to_string())?;
+        Ok(ext)
     })
     .await
     .map_err(|e| e.to_string())?;
 
     let _ = tokio::fs::remove_file(&tmp).await;
-    if let Err(e) = res {
-        let _ = tokio::fs::remove_file(&out_tmp).await;
-        return Err(e);
-    }
+    let ext = match res {
+        Ok(ext) => ext,
+        Err(e) => {
+            let _ = tokio::fs::remove_file(&out_tmp).await;
+            return Err(e);
+        }
+    };
 
+    let (jpg_out, png_out, _) = super::thumb_cache::thumb_cache_paths(&dir, &key, &legacy_key, w);
+    let out = if ext == "jpg" { jpg_out } else { png_out };
     tokio::fs::rename(&out_tmp, &out)
         .await
         .map_err(|e| e.to_string())?;
     Ok(out)
 }
 
-pub(crate) async fn photo_thumb_bytes(
+pub(crate) async fn photo_thumb_bytes_checked(
     ctx: &EngineContext,
     url: &str,
     width: u32,
-) -> Option<Vec<u8>> {
+) -> Result<Vec<u8>, MediaFailureKind> {
     let url = url.trim();
     if url.is_empty() || url.split('?').next().unwrap_or(url).ends_with("/default") {
-        return None;
+        return Err(MediaFailureKind::Expired);
     }
     if url.starts_with(VIETQR_URI_SCHEME) {
         let px = if width == 0 {
@@ -393,36 +375,50 @@ pub(crate) async fn photo_thumb_bytes(
         } else {
             width.clamp(180, 768)
         };
-        return render_vietqr_png_async(url, px).await.ok();
+        return render_vietqr_png_async(url, px)
+            .await
+            .map_err(|_| MediaFailureKind::Transient);
     }
     if let Some(name) = url
         .strip_prefix("zasset://localhost/thumb/")
         .or_else(|| url.strip_prefix("/zasset/thumb/"))
     {
         if !is_safe_zasset_filename(name) {
-            return None;
+            return Err(MediaFailureKind::Expired);
         }
-        let base = ctx.try_account_thumbs_dir().ok()?;
+        let base = ctx
+            .try_account_thumbs_dir()
+            .map_err(|_| MediaFailureKind::Transient)?;
         let candidate = base.join(name);
-        let meta = tokio::fs::symlink_metadata(&candidate).await.ok()?;
+        let meta = tokio::fs::symlink_metadata(&candidate)
+            .await
+            .map_err(|_| MediaFailureKind::Expired)?;
         if !meta.file_type().is_file() || meta.len() > MAX_DOWNLOAD_IMAGE_BYTES as u64 {
-            return None;
+            return Err(MediaFailureKind::Expired);
         }
-        return tokio::fs::read(&candidate).await.ok();
+        return tokio::fs::read(&candidate)
+            .await
+            .map_err(|_| MediaFailureKind::Transient);
     }
     if let Some(raw_local) = url.strip_prefix("file://") {
-        let acct_root = ctx.try_account_data_dir().ok()?;
-        let canonical_root = std::fs::canonicalize(&acct_root).ok()?;
-        let canonical_file = std::fs::canonicalize(Path::new(raw_local)).ok()?;
+        let acct_root = ctx
+            .try_account_data_dir()
+            .map_err(|_| MediaFailureKind::Transient)?;
+        let canonical_root =
+            std::fs::canonicalize(&acct_root).map_err(|_| MediaFailureKind::Expired)?;
+        let canonical_file =
+            std::fs::canonicalize(Path::new(raw_local)).map_err(|_| MediaFailureKind::Expired)?;
         if !canonical_file.starts_with(&canonical_root) || !canonical_file.is_file() {
-            return None;
+            return Err(MediaFailureKind::Expired);
         }
-        let bytes = tokio::fs::read(&canonical_file).await.ok()?;
+        let bytes = tokio::fs::read(&canonical_file)
+            .await
+            .map_err(|_| MediaFailureKind::Transient)?;
         if bytes.is_empty() || bytes.len() > MAX_DOWNLOAD_IMAGE_BYTES {
-            return None;
+            return Err(MediaFailureKind::Expired);
         }
         if is_native_image_bytes(&bytes) {
-            return Some(bytes);
+            return Ok(bytes);
         }
         if zalo_media::video::mp4::is_supported_video_header(&bytes) {
             let target_w = if width == 0 {
@@ -431,16 +427,27 @@ pub(crate) async fn photo_thumb_bytes(
                 width.clamp(180, 1280)
             };
             return tokio::task::spawn_blocking(move || {
-                zalo_media::video::mp4::extract_mp4_poster_png(&canonical_file, target_w).ok()
+                zalo_media::video::mp4::extract_mp4_poster_png(&canonical_file, target_w)
+                    .map_err(|_| MediaFailureKind::Transient)
             })
             .await
-            .ok()
-            .flatten();
+            .map_err(|_| MediaFailureKind::Transient)?;
         }
-        return None;
+        return Err(MediaFailureKind::Expired);
     }
-    let validated = normalize_and_validate_media_url(url).ok()?;
-    photo_raw(ctx, validated.as_str()).await.ok()
+    let validated =
+        normalize_and_validate_media_url(url).map_err(|e| MediaFailureKind::from_error_str(&e))?;
+    photo_raw(ctx, validated.as_str())
+        .await
+        .map_err(|e| MediaFailureKind::from_error_str(&e))
+}
+
+pub(crate) async fn photo_thumb_bytes(
+    ctx: &EngineContext,
+    url: &str,
+    width: u32,
+) -> Option<Vec<u8>> {
+    photo_thumb_bytes_checked(ctx, url, width).await.ok()
 }
 
 pub(crate) async fn image_data_uri(ctx: &EngineContext, url: &str, width: u32) -> Option<String> {
@@ -487,7 +494,8 @@ pub(crate) async fn image_data_uri(ctx: &EngineContext, url: &str, width: u32) -
 
     let result = match photo_thumb(ctx, url, width).await {
         Ok(path) => tokio::fs::read(&path).await.ok().map(|bytes| {
-            let mut out = String::from("data:image/png;base64,");
+            let prefix = super::thumb_cache::data_uri_mime_for_path_and_bytes(&path, &bytes);
+            let mut out = String::from(prefix);
             base64::engine::general_purpose::STANDARD.encode_string(bytes, &mut out);
             out
         }),
@@ -502,64 +510,7 @@ pub(crate) async fn image_data_uri(ctx: &EngineContext, url: &str, width: u32) -
     result
 }
 
-pub(crate) async fn sticker_sprite_raw(
-    ctx: &EngineContext,
-    id: i64,
-) -> Result<(PathBuf, u32, u32), String> {
-    if id <= 0 {
-        return Err("invalid sticker id".into());
-    }
-    let guard = ctx.session_guard();
-    let dir = ctx.try_account_thumbs_dir()?;
-    tokio::fs::create_dir_all(&dir)
-        .await
-        .map_err(|e| e.to_string())?;
-    for ext in ["webp", "png", "jpg", "gif"] {
-        let existing = dir.join(format!("stk-sprite-{id}.{ext}"));
-        if let Some(bytes) = super::sticker_download::read_bounded_cache_file(&existing).await
-            && let Some((w, h)) = super::sticker_download::sniff_image_dims(&bytes)
-        {
-            return Ok((existing, w, h));
-        }
-    }
-    let url = format!("https://zalo-api.zadn.vn/api/emoticon/sprite?eid={id}&size=130");
-    let client = ctx.http_pool.sticker_download()?;
-    let resp = client.get(&url).send().await.map_err(|e| e.to_string())?;
-    if !resp.status().is_success() {
-        return Err(format!("sprite HTTP {}", resp.status()));
-    }
-    if resp.url().scheme() != "https" || !photo_host_allowed(resp.url().host_str().unwrap_or("")) {
-        return Err("sprite redirect violated HTTPS / host allowlist".into());
-    }
-    let ctype = resp
-        .headers()
-        .get(reqwest::header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    let bytes = read_bounded_response(resp, MAX_DOWNLOAD_IMAGE_BYTES).await?;
-    if bytes.is_empty() {
-        return Err("sprite is empty".into());
-    }
-    if !ctx.check_session_guard(&guard) {
-        return Err("session changed during sticker sprite fetch".into());
-    }
-    let ext =
-        super::sticker_download::detect_image_ext(&bytes).unwrap_or(if ctype.contains("webp") {
-            "webp"
-        } else {
-            "png"
-        });
-    let out = dir.join(format!("stk-sprite-{id}.{ext}"));
-    let dims = super::sticker_download::sniff_image_dims(&bytes);
-    match dims {
-        Some((w, h)) if w > 0 && h > 0 => {
-            super::sticker_download::write_cache_atomic(&out, &bytes).await;
-            Ok((out, w, h))
-        }
-        _ => Err("invalid sprite dimensions".into()),
-    }
-}
+pub(crate) use super::sticker_download::sticker_sprite_raw;
 
 pub(crate) async fn save_for_thread(
     ctx: &EngineContext,
@@ -569,6 +520,21 @@ pub(crate) async fn save_for_thread(
     url: &str,
     file_name: &str,
 ) -> Result<PathBuf, String> {
+    save_for_thread_with_progress(ctx, thread_id, msg_id, kind, url, file_name, |_, _| {}).await
+}
+
+pub(crate) async fn save_for_thread_with_progress<F>(
+    ctx: &EngineContext,
+    thread_id: &str,
+    msg_id: &str,
+    kind: &str,
+    url: &str,
+    file_name: &str,
+    on_progress: F,
+) -> Result<PathBuf, String>
+where
+    F: Fn(u64, Option<u64>) + Send + Sync,
+{
     let guard = ctx.session_guard();
     let url = url.trim();
     if url.is_empty() {
@@ -587,6 +553,7 @@ pub(crate) async fn save_for_thread(
             .join(&name);
         let png = render_vietqr_png_async(url, 512).await?;
         let size_bytes = write_bytes_atomic(&dest_path, &png).await?;
+        on_progress(size_bytes, Some(size_bytes));
         if !ctx.check_session_guard(&guard) {
             return Err("session changed".into());
         }
@@ -640,7 +607,14 @@ pub(crate) async fn save_for_thread(
             std::fs::metadata(&dest_path).map(|m| m.len()).unwrap_or(0)
         } else {
             let _ = std::fs::remove_file(&dest_path);
-            stream_download_to_path(ctx, fetch_url, &dest_path).await?
+            stream_download_to_path_with_progress(
+                ctx,
+                fetch_url,
+                &dest_path,
+                MAX_STREAM_DOWNLOAD_BYTES,
+                on_progress,
+            )
+            .await?
         };
         (dest_path, sz)
     };
@@ -771,11 +745,77 @@ pub(crate) async fn save_original_to_dir(
     Ok(out)
 }
 
+pub(crate) async fn export_media_to_path_bounded(
+    ctx: &EngineContext,
+    url: &str,
+    dest_path: &Path,
+    max_bytes: u64,
+) -> Result<u64, String> {
+    let url = url.trim();
+    if url.is_empty() {
+        return Err("message has no link to download".into());
+    }
+    if url.starts_with(VIETQR_URI_SCHEME) {
+        let png = render_vietqr_png_async(url, 512).await?;
+        if (png.len() as u64) > max_bytes {
+            return Err(format!(
+                "media download exceeds maximum size of {max_bytes} bytes"
+            ));
+        }
+        return write_bytes_atomic(dest_path, &png).await;
+    }
+    let parsed = normalize_and_validate_media_url(url)?;
+    let fetch_url = parsed.as_str();
+    let fk = media_file_key(fetch_url);
+    if let Some(existing) = ctx.db.lookup_local_file(&fk) {
+        let src = PathBuf::from(&existing.local_path);
+        if cached_file_is_valid_non_html(&src) {
+            let sz = std::fs::metadata(&src).map(|m| m.len()).unwrap_or(0);
+            if sz > max_bytes {
+                return Err(format!(
+                    "media download exceeds maximum size of {max_bytes} bytes"
+                ));
+            }
+            if let Some(parent) = dest_path.parent() {
+                tokio::fs::create_dir_all(parent)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            }
+            if src != dest_path {
+                let tmp = dest_path.with_extension(format!("part.{}", nonce()));
+                tokio::fs::copy(&src, &tmp)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                if let Err(e) = tokio::fs::rename(&tmp, dest_path).await {
+                    let _ = tokio::fs::remove_file(&tmp).await;
+                    return Err(e.to_string());
+                }
+            }
+            return Ok(sz);
+        }
+    }
+    stream_download_to_path_with_progress(ctx, fetch_url, dest_path, max_bytes, |_, _| {}).await
+}
+
 async fn stream_download_to_path(
     ctx: &EngineContext,
     url: &str,
     dest_path: &Path,
 ) -> Result<u64, String> {
+    stream_download_to_path_with_progress(ctx, url, dest_path, MAX_STREAM_DOWNLOAD_BYTES, |_, _| {})
+        .await
+}
+
+async fn stream_download_to_path_with_progress<F>(
+    ctx: &EngineContext,
+    url: &str,
+    dest_path: &Path,
+    max_bytes: u64,
+    on_progress: F,
+) -> Result<u64, String>
+where
+    F: Fn(u64, Option<u64>) + Send + Sync,
+{
     use tokio::io::AsyncWriteExt as _;
 
     let parent = dest_path
@@ -786,27 +826,18 @@ async fn stream_download_to_path(
         .map_err(|e| e.to_string())?;
 
     let parsed = normalize_and_validate_media_url(url)?;
-    let send_cookies = is_zalo_cookie_host(parsed.host_str().unwrap_or(""));
-    let cookie_hdr = if send_cookies {
-        ctx.session_parts()
-            .ok()
-            .map(|p| p.cookies.trim().to_string())
-            .unwrap_or_default()
-    } else {
-        String::new()
-    };
     let client = ctx.http_pool.media_download()?;
-    let mut req = client
-        .get(parsed)
-        .header("Referer", "https://chat.zalo.me/")
-        .header(
-            "User-Agent",
-            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) ZaloPC/26.0 Chrome/126.0.0.0 Safari/537.36",
-        );
-    if !cookie_hdr.is_empty() {
-        req = req.header("Cookie", cookie_hdr);
-    }
-    let mut resp = req.send().await.map_err(|e| e.to_string())?;
+    let mut resp = send_media_with_redirects(
+        ctx,
+        &client,
+        reqwest::Method::GET,
+        &parsed,
+        false,
+        true,
+        None,
+    )
+    .await
+    .map_err(MediaSendError::into_message)?;
     if !resp.status().is_success() {
         return Err(map_http_download_error(
             ctx.lang(),
@@ -814,7 +845,6 @@ async fn stream_download_to_path(
             "media download failed",
         ));
     }
-    validate_media_response_url(resp.url())?;
     let ctype = resp
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
@@ -822,11 +852,12 @@ async fn stream_download_to_path(
         .map(str::to_string);
     validate_media_payload_not_html(ctype.as_deref(), &[])?;
 
-    if let Some(len) = resp.content_length()
-        && len > MAX_STREAM_DOWNLOAD_BYTES
+    let expected_len = resp.content_length();
+    if let Some(len) = expected_len
+        && len > max_bytes
     {
         return Err(format!(
-            "media download exceeds maximum size of {MAX_STREAM_DOWNLOAD_BYTES} bytes"
+            "media download exceeds maximum size of {max_bytes} bytes"
         ));
     }
 
@@ -838,11 +869,18 @@ async fn stream_download_to_path(
     let mut total: u64 = 0;
     let mut sniff_buf: Vec<u8> = Vec::with_capacity(HTML_SNIFF_LIMIT);
     let mut sniffed_non_html = false;
+    let mut last_progress = Instant::now() - Duration::from_millis(200);
+    on_progress(0, expected_len);
 
     loop {
-        let next_chunk = tokio::time::timeout(Duration::from_secs(60), resp.chunk())
-            .await
-            .map_err(|_| "media download timed out".to_string())?;
+        let next_chunk = match tokio::time::timeout(Duration::from_secs(60), resp.chunk()).await {
+            Ok(res) => res,
+            Err(_) => {
+                drop(writer);
+                let _ = tokio::fs::remove_file(&tmp).await;
+                return Err("media download timed out".to_string());
+            }
+        };
         match next_chunk {
             Ok(Some(chunk)) => {
                 if !sniffed_non_html && !chunk.is_empty() {
@@ -860,29 +898,44 @@ async fn stream_download_to_path(
                         .iter()
                         .position(|b| !b.is_ascii_whitespace())
                         .unwrap_or(post_bom.len());
-                    if post_bom.len().saturating_sub(ws_end) >= 16
+                    let post_ws = &post_bom[ws_end..];
+                    let starts_json_like = post_ws.starts_with(b"{") || post_ws.starts_with(b"[");
+                    if (!starts_json_like && post_ws.len() >= 16)
                         || sniff_buf.len() >= HTML_SNIFF_LIMIT
                     {
                         sniffed_non_html = true;
                     }
                 }
                 let next_total = total.saturating_add(chunk.len() as u64);
-                if next_total > MAX_STREAM_DOWNLOAD_BYTES {
+                if next_total > max_bytes {
                     drop(writer);
                     let _ = tokio::fs::remove_file(&tmp).await;
                     return Err(format!(
-                        "media download exceeds maximum size of {MAX_STREAM_DOWNLOAD_BYTES} bytes"
+                        "media download exceeds maximum size of {max_bytes} bytes"
                     ));
                 }
                 if let Err(e) = writer.write_all(&chunk).await {
+                    drop(writer);
                     let _ = tokio::fs::remove_file(&tmp).await;
                     return Err(e.to_string());
                 }
                 total = next_total;
+                if last_progress.elapsed() >= Duration::from_millis(100) {
+                    on_progress(total, expected_len);
+                    last_progress = Instant::now();
+                }
             }
             Ok(None) => break,
             Err(e) => {
+                drop(writer);
                 let _ = tokio::fs::remove_file(&tmp).await;
+                if let Some(expected) = expected_len
+                    && total < expected
+                {
+                    return Err(format!(
+                        "media download truncated ({e}): received {total} of {expected} bytes"
+                    ));
+                }
                 return Err(e.to_string());
             }
         }
@@ -891,6 +944,15 @@ async fn stream_download_to_path(
         drop(writer);
         let _ = tokio::fs::remove_file(&tmp).await;
         return Err("media download returned empty body".into());
+    }
+    if let Some(expected) = expected_len
+        && total != expected
+    {
+        drop(writer);
+        let _ = tokio::fs::remove_file(&tmp).await;
+        return Err(format!(
+            "media download truncated: received {total} of {expected} bytes"
+        ));
     }
     if !sniffed_non_html && let Err(err) = validate_media_payload_not_html(None, &sniff_buf) {
         drop(writer);
@@ -906,5 +968,6 @@ async fn stream_download_to_path(
         let _ = tokio::fs::remove_file(&tmp).await;
         return Err(e.to_string());
     }
+    on_progress(total, expected_len);
     Ok(total)
 }

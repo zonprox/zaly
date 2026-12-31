@@ -1,4 +1,4 @@
-//! Group poll card bubble with inline voting, voter avatars, and detail modal trigger.
+//! Group poll card bubble with voter avatars and detail modal trigger (routes clicks to modal).
 
 use std::collections::HashMap;
 
@@ -72,7 +72,7 @@ pub(super) fn render_poll_bubble(
         creator,
     };
     let modal_for_card = modal_state.clone();
-    let modal_for_btn = modal_state;
+    let modal_for_btn = modal_state.clone();
 
     let mut head = div().flex().items_center().flex_wrap().gap(px(6.0)).child(
         div()
@@ -127,8 +127,7 @@ pub(super) fn render_poll_bubble(
         } else {
             0.0
         };
-        let cur_snapshot = cur.clone();
-        let can_vote = !cur.closed && cur.poll_id > 0;
+        let modal_for_opt = modal_state.clone();
 
         let mut voters_row = div().flex().items_center().flex_shrink_0().pl(px(2.0));
         if !cur.is_anonymous && !opt.voters.is_empty() {
@@ -165,32 +164,12 @@ pub(super) fn render_poll_bubble(
                 .bg(pal.surface2)
                 .border_1()
                 .border_color(if voted { pal.accent2 } else { pal.border })
-                .when(can_vote, |el| {
-                    el.cursor_pointer()
-                        .hover(move |s| s.border_color(pal.accent2))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(move |_, _, cx| {
-                            cx.stop_propagation();
-                            let mut ids: Vec<i64> = cur_snapshot
-                                .options
-                                .iter()
-                                .filter(|o| o.voted)
-                                .map(|o| o.id)
-                                .collect();
-                            if cur_snapshot.allow_multi {
-                                if let Some(pos) = ids.iter().position(|x| *x == oid) {
-                                    ids.remove(pos);
-                                } else {
-                                    ids.push(oid);
-                                }
-                            } else {
-                                ids.clear();
-                                if !voted {
-                                    ids.push(oid);
-                                }
-                            }
-                            actions::productivity::poll_vote_now(pid, ids, cx);
-                        })
+                .cursor_pointer()
+                .hover(move |s| s.border_color(pal.accent2))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    actions::productivity::open_poll_detail(modal_for_opt.clone(), cx);
                 })
                 .child(
                     div()

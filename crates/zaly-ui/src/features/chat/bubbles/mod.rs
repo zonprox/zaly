@@ -25,9 +25,11 @@ mod special;
 mod special_system;
 mod sticker;
 mod text;
+mod text_select;
 mod voice;
 
 pub use media_album::save_album_or_msg_media;
 pub use meta::{is_groupable_photo_msg, poll_of, quote_of, sticker_url_hint};
 pub use phone_popover::{close_phone_popover, render_phone_popover};
 pub use row_view::render_message_row;
+pub(crate) use text_select::{clear_selected_text_snapshot, current_selected_text_snapshot};

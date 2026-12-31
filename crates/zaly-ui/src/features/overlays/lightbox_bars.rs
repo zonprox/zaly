@@ -11,7 +11,8 @@ use gpui_component::tooltip::Tooltip;
 use zalo_content::preview::file_name_hint;
 use zalo_content::text::links::host_of;
 use zalo_domain::i18n::{Lang, t};
-use zaly_state::{AppRegistry, LightboxState, MediaRotation, actions, runtime};
+use zalo_domain::model::media::MediaFailureKind;
+use zaly_state::{AppRegistry, LightboxState, MediaRotation, actions, media_cache, runtime};
 
 use crate::design::icons::{IconKind, icon};
 use crate::design::media_bridge::request_image;
@@ -259,21 +260,36 @@ impl LightboxView {
                 )
             };
             if ocr_enabled {
-                let highlighted = ocr_open || (auto_detect && has_text_hint);
+                let ocr_blocked = actions::ocr::is_hd_ocr_blocked(
+                    cx.global::<media_cache::MediaCache>(),
+                    url,
+                    rot,
+                );
+                let highlighted =
+                    ocr_blocked.is_none() && (ocr_open || (auto_detect && has_text_hint));
                 let url_ocr = url.to_string();
                 let lbl = t(lang, "Đọc chữ", "Read text");
-                let tip = if auto_detect && has_text_hint {
-                    t(
+                let tip = match ocr_blocked {
+                    Some(MediaFailureKind::Expired) => t(
+                        lang,
+                        "OCR bị khóa — ảnh gốc đã hết hạn (chỉ xem trước)",
+                        "OCR disabled — original expired (preview only)",
+                    ),
+                    Some(MediaFailureKind::Transient) => t(
+                        lang,
+                        "OCR bị khóa — chưa tải được bản gốc HD",
+                        "OCR disabled — HD original unavailable",
+                    ),
+                    None if auto_detect && has_text_hint => t(
                         lang,
                         "Phát hiện chữ trong ảnh — nhấn để trích xuất (OCR)",
                         "Text detected in image — click to extract (OCR)",
-                    )
-                } else {
-                    t(
+                    ),
+                    None => t(
                         lang,
                         "Nhận diện chữ từ ảnh cục bộ (OCR)",
                         "Extract text from image locally (OCR)",
-                    )
+                    ),
                 };
                 tools = tools.child(
                     div()
@@ -292,33 +308,38 @@ impl LightboxView {
                         } else {
                             pal.stage_border
                         })
+                        .opacity(if ocr_blocked.is_some() { 0.48 } else { 1.0 })
                         .flex()
                         .items_center()
                         .justify_center()
                         .gap(px(5.0))
-                        .cursor_pointer()
-                        .hover(move |s| {
-                            s.bg(if highlighted {
-                                pal.accent2
-                            } else {
-                                pal.stage_surface_hover
-                            })
+                        .when(ocr_blocked.is_none(), |d| {
+                            d.cursor_pointer()
+                                .hover(move |s| {
+                                    s.bg(if highlighted {
+                                        pal.accent2
+                                    } else {
+                                        pal.stage_surface_hover
+                                    })
+                                })
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(move |_, _, cx| {
+                                    cx.stop_propagation();
+                                    if ocr_open {
+                                        actions::ocr::close_ocr_overlay(cx);
+                                    } else {
+                                        actions::ocr::run_ocr_for_url(url_ocr.clone(), cx);
+                                    }
+                                })
                         })
                         .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(move |_, _, cx| {
-                            cx.stop_propagation();
-                            if ocr_open {
-                                actions::ocr::close_ocr_overlay(cx);
-                            } else {
-                                actions::ocr::run_ocr_for_url(url_ocr.clone(), cx);
-                            }
-                        })
                         .child(icon(
                             IconKind::Sparkles,
                             15.0,
                             if highlighted {
                                 pal.accent_ink
+                            } else if ocr_blocked.is_some() {
+                                pal.stage_muted
                             } else {
                                 pal.white()
                             },
@@ -329,6 +350,8 @@ impl LightboxView {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(if highlighted {
                                     pal.accent_ink
+                                } else if ocr_blocked.is_some() {
+                                    pal.stage_muted
                                 } else {
                                     pal.white()
                                 })
@@ -401,6 +424,29 @@ impl LightboxView {
                 },
             ));
         }
+
+        let view_fs = cx.entity().clone();
+        tools = tools.child(lb_tool_btn(
+            "lb-fullscreen-btn",
+            if self.media_fullscreen {
+                t(
+                    lang,
+                    "Thoát toàn màn hình (F / F11)",
+                    "Exit fullscreen (F / F11)",
+                )
+            } else {
+                t(lang, "Toàn màn hình (F / F11)", "Fullscreen (F / F11)")
+            },
+            if self.media_fullscreen {
+                IconKind::Minimize
+            } else {
+                IconKind::Maximize
+            },
+            None,
+            move |window, cx| {
+                view_fs.update(cx, |this, cx| this.toggle_media_fullscreen(window, cx));
+            },
+        ));
 
         let view_close = cx.entity().clone();
         tools = tools.child(lb_tool_btn(

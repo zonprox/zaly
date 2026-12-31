@@ -57,7 +57,7 @@ cargo xtask package-linux deb appimage tarball
 cargo xtask package-macos-dmg --app dist/Zaly.app --out dist/Zaly-macos-arm64.dmg --volname Zaly
 
 # Generate signed release manifest (latest.json + SHA256SUMS.txt)
-cargo xtask release-manifest --version v0.1.0 --repo zonprox/zaly --assets-dir dist
+cargo xtask release-manifest --version v0.2.0 --repo zonprox/zaly --assets-dir dist
 
 # Generate an Ed25519 keypair for the auto-updater
 cargo xtask gen-updater-keys

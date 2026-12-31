@@ -608,6 +608,23 @@ pub fn build_lightbox_gallery(
     build_lightbox_gallery_filtered(msgs, &target, false)
 }
 
+/// Normalize a media URL into a stable deduplication key (strips scheme `http`/`https`
+/// differences and ephemeral CDN query tokens such as `ts`, `key`, `sig`, `token`, `expires`).
+pub fn canonical_media_dedupe_key(url: &str) -> String {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if let Some(rest) = trimmed.strip_prefix("http://") {
+        let https = format!("https://{rest}");
+        return zalo_engine::media::media_file_key(&https);
+    }
+    if trimmed.starts_with("https://") {
+        return zalo_engine::media::media_file_key(trimmed);
+    }
+    trimmed.to_string()
+}
+
 /// Build an ordered lightbox gallery, hiding `m.hidden` messages unless `reveal_hidden` is `true`.
 pub fn build_lightbox_gallery_filtered(
     msgs: &[domain::Message],
@@ -617,6 +634,8 @@ pub fn build_lightbox_gallery_filtered(
     let mut items: Vec<LightboxItem> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
     let mut found_idx: Option<usize> = None;
+    let clicked_key = canonical_media_dedupe_key(clicked.url);
+    let clicked_thumb_key = canonical_media_dedupe_key(clicked.thumb);
 
     let clicked_suppressed = msgs.iter().any(|m| {
         let is_target = (!clicked.msg_id.is_empty() && m.id == clicked.msg_id)
@@ -634,12 +653,17 @@ pub fn build_lightbox_gallery_filtered(
         }
         let thumb = msg_thumb(m);
         let video = media_is_video(m);
+        let dedupe_key = canonical_media_dedupe_key(&media_url);
+        let thumb_key = canonical_media_dedupe_key(thumb);
         let matches_clicked = (!clicked.msg_id.is_empty() && m.id == clicked.msg_id)
             || (!clicked.cli_id.is_empty() && m.cli_id == clicked.cli_id)
             || media_url == clicked.url
-            || (!clicked.thumb.is_empty() && thumb == clicked.thumb);
+            || (!clicked_key.is_empty() && dedupe_key == clicked_key)
+            || (!clicked.thumb.is_empty()
+                && (thumb == clicked.thumb
+                    || (!clicked_thumb_key.is_empty() && thumb_key == clicked_thumb_key)));
 
-        if seen.insert(media_url.clone()) {
+        if seen.insert(dedupe_key.clone()) {
             let idx = items.len();
             let mut item = LightboxItem::media(media_url, thumb.to_string(), video);
             populate_lightbox_item_meta(&mut item, clicked.thread_id, m);
@@ -648,12 +672,20 @@ pub fn build_lightbox_gallery_filtered(
                 found_idx = Some(idx);
             }
         } else if matches_clicked && found_idx.is_none() {
-            found_idx = items.iter().position(|it| it.url == media_url);
+            found_idx = items
+                .iter()
+                .position(|it| canonical_media_dedupe_key(&it.url) == dedupe_key);
         }
     }
 
     let index = if let Some(i) = found_idx {
         i
+    } else if !clicked_key.is_empty()
+        && let Some(pos) = items
+            .iter()
+            .position(|it| canonical_media_dedupe_key(&it.url) == clicked_key)
+    {
+        pos
     } else if !clicked.url.is_empty() && !clicked_suppressed {
         let mut fallback = LightboxItem::media(
             clicked.url.to_string(),
@@ -912,5 +944,37 @@ mod security_tests {
             list[0].reaction_users.get("u3").map(String::as_str),
             Some("Chi")
         );
+    }
+
+    #[test]
+    fn build_lightbox_gallery_dedupes_url_variants_and_preserves_order() {
+        let make_img = |id: &str, url: &str, ts: i64| domain::Message {
+            id: id.into(),
+            ts,
+            attachment: Some(domain::Attachment {
+                kind: "image".into(),
+                url: url.into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let msgs = vec![
+            make_img("m1", "https://cdn.zdn.vn/a.jpg?ts=100&sig=aa", 100),
+            make_img("m2", "https://cdn.zdn.vn/b.jpg?key=1", 200),
+            make_img("m3", "http://cdn.zdn.vn/a.jpg?sig=bb&ts=999", 300),
+        ];
+        let target = LightboxClickedTarget {
+            url: "https://cdn.zdn.vn/b.jpg?token=xyz",
+            thumb: "",
+            video: false,
+            thread_id: "t1",
+            msg_id: "",
+            cli_id: "",
+        };
+        let lb = build_lightbox_gallery_filtered(&msgs, &target, false);
+        assert_eq!(lb.items.len(), 2);
+        assert_eq!(lb.items[0].msg_id, "m1");
+        assert_eq!(lb.items[1].msg_id, "m2");
+        assert_eq!(lb.index, 1);
     }
 }

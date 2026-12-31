@@ -537,6 +537,7 @@ fn message_from_row_parses_mentions_from_content_and_property_ext() {
         is_group: false,
         is_hidden: false,
         is_muted: false,
+        is_replay: false,
     })
     .expect("message from event");
     assert_eq!(

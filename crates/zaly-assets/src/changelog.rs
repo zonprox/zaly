@@ -10,6 +10,10 @@ mod tests {
     #[test]
     fn embedded_changelog_is_non_empty_and_contains_header() {
         assert!(!CHANGELOG_MD.trim().is_empty());
-        assert!(CHANGELOG_MD.contains("Changelog") && CHANGELOG_MD.contains("0.1.0"));
+        assert!(
+            CHANGELOG_MD.contains("Changelog")
+                && CHANGELOG_MD.contains("0.2.0")
+                && CHANGELOG_MD.contains("0.1.0")
+        );
     }
 }

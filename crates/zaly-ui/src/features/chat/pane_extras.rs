@@ -128,9 +128,13 @@ pub(super) fn render_empty_pane(
 }
 
 pub(super) fn render_multi_select_bar(lang: Lang, pal: Palette, cx: &App) -> AnyElement {
-    let (count, can_recall) = {
+    let (count, can_recall, can_download) = {
         let c = AppRegistry::get(cx).chat.read(cx);
-        (c.selected_count(), c.any_selected_mine())
+        (
+            c.selected_count(),
+            c.any_selected_mine(),
+            actions::media::has_downloadable_selected_msgs(&c.selected_messages_snapshot()),
+        )
     };
 
     let sel_btn = |id: &'static str,
@@ -240,6 +244,14 @@ pub(super) fn render_multi_select_bar(lang: Lang, pal: Palette, cx: &App) -> Any
                     false,
                     count > 0,
                     Box::new(actions::message::forward_selected_msgs),
+                ))
+                .child(sel_btn(
+                    "sel-download",
+                    IconKind::Download,
+                    t(lang, "Tải xuống", "Download"),
+                    false,
+                    can_download,
+                    Box::new(actions::media::download_selected_msgs),
                 ))
                 .child(sel_btn(
                     "sel-recall",

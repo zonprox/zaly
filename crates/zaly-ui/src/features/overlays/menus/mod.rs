@@ -126,6 +126,7 @@ impl MessageTargetKey {
 struct ActiveMenuTargetGlobal {
     msg_target: Option<MessageTargetKey>,
     quick_react_target: Option<MessageTargetKey>,
+    selected_text: Option<String>,
 }
 
 impl Global for ActiveMenuTargetGlobal {}
@@ -144,7 +145,16 @@ fn open_message_menu_with_tile(idx: usize, x: f64, y: f64, single_tile: bool, cx
     let Some(target) = MessageTargetKey::from_app(idx, cx) else {
         return;
     };
-    cx.default_global::<ActiveMenuTargetGlobal>().msg_target = Some(target);
+    let selected_text = if single_tile {
+        None
+    } else {
+        crate::features::chat::bubbles::current_selected_text_snapshot(idx, cx)
+    };
+    {
+        let g = cx.default_global::<ActiveMenuTargetGlobal>();
+        g.msg_target = Some(target);
+        g.selected_text = selected_text;
+    }
     AppRegistry::cloned(cx).overlay.update(cx, |o, cx| {
         o.close_popovers();
         o.active_menu = Some(ActiveMenu::Message {
@@ -156,6 +166,13 @@ fn open_message_menu_with_tile(idx: usize, x: f64, y: f64, single_tile: bool, cx
         });
         cx.notify();
     });
+}
+
+pub(super) fn active_menu_selected_text(cx: &App) -> Option<String> {
+    cx.try_global::<ActiveMenuTargetGlobal>()
+        .and_then(|g| g.selected_text.as_ref())
+        .filter(|s| !s.trim().is_empty())
+        .cloned()
 }
 
 /// Open `ActiveMenu::QuickReact` while binding `ActiveMenuTargetGlobal::quick_react_target` to the message ID.
@@ -297,6 +314,7 @@ pub struct MenuCtx {
     pub hidden: bool,
     pub has_reactions: bool,
     pub ocr_enabled: bool,
+    pub selected_text: Option<String>,
     pub caption: String,
     pub media: Option<MediaMenu>,
     pub poll: Option<domain::PollInfo>,
@@ -321,14 +339,26 @@ pub fn menu_items_for_tile(
     single_tile: bool,
     album_len: usize,
 ) -> Vec<&'static str> {
+    let has_sel = ctx
+        .selected_text
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty());
     if ctx.system {
-        let mut out = vec!["copy", "detail"];
+        let mut out = Vec::new();
+        if has_sel {
+            out.push("copyselected");
+        }
+        out.extend(["copy", "detail"]);
         if ctx.has_ids && !ctx.pending {
             out.push("delete");
         }
         return out;
     }
-    let mut out = vec!["copy"];
+    let mut out = Vec::new();
+    if has_sel {
+        out.push("copyselected");
+    }
+    out.push("copy");
     if !ctx.caption.trim().is_empty() {
         out.push("copycaption");
     }
@@ -405,6 +435,7 @@ pub(super) fn build_menu_ctx(
         hidden: m.hidden,
         has_reactions: !m.reactions.is_empty(),
         ocr_enabled,
+        selected_text: None,
         caption,
         media,
         poll: poll_of(m),
@@ -703,10 +734,12 @@ pub(super) fn popover_backdrop(
 
 pub(super) fn close_active_popovers(cx: &mut App) {
     crate::features::chat::bubbles::close_phone_popover(cx);
+    crate::features::chat::bubbles::clear_selected_text_snapshot(cx);
     if cx.has_global::<ActiveMenuTargetGlobal>() {
         let g = cx.global_mut::<ActiveMenuTargetGlobal>();
         g.msg_target = None;
         g.quick_react_target = None;
+        g.selected_text = None;
     }
     AppRegistry::cloned(cx).overlay.update(cx, |o, cx| {
         o.close_popovers();
@@ -858,5 +891,21 @@ mod tests {
         let ctx_no_cap = build_menu_ctx(&msg, None, false);
         assert!(ctx_no_cap.caption.is_empty());
         assert!(!menu_items(&ctx_no_cap).contains(&"copycaption"));
+    }
+
+    #[test]
+    fn copyselected_appears_immediately_above_copy_only_when_selected_text_non_empty() {
+        let mut ctx = MenuCtx {
+            has_ids: true,
+            ..Default::default()
+        };
+        assert_eq!(menu_items(&ctx).first().copied(), Some("copy"));
+
+        ctx.selected_text = Some("   ".into());
+        assert!(!menu_items(&ctx).contains(&"copyselected"));
+
+        ctx.selected_text = Some("selected slice".into());
+        let items = menu_items(&ctx);
+        assert_eq!(&items[..2], &["copyselected", "copy"]);
     }
 }

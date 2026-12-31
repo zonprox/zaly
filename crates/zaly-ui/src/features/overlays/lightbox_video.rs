@@ -8,14 +8,16 @@ use gpui::{
 use gpui_component::tooltip::Tooltip;
 use zalo_content::preview::file_name_hint;
 use zalo_domain::i18n::{Lang, t};
+use zalo_domain::model::media::MediaFailureKind;
 use zaly_state::actions;
 use zaly_state::video_player::{
     VIDEO_CORRUPT_OR_EMPTY_ERR, VIDEO_UNSUPPORTED_CODEC_ERR, fmt_video_time,
 };
 
 use crate::design::icons::{IconKind, icon};
+use crate::design::media_bridge::failure_kind_of;
 use crate::design::theme::Palette;
-use crate::design::tokens::Radius;
+use crate::design::tokens::{Radius, TypeScale};
 
 use super::lightbox::LightboxView;
 use super::lightbox_bars::{
@@ -29,7 +31,7 @@ pub(super) struct VideoStageProps<'a> {
     pub vh: f32,
     pub top_bar_h: f32,
     pub strip_h: f32,
-    pub vid_fs: bool,
+    pub media_fs: bool,
     pub lang: Lang,
     pub pal: Palette,
 }
@@ -47,7 +49,7 @@ impl LightboxView {
             vh,
             top_bar_h,
             strip_h,
-            vid_fs,
+            media_fs,
             lang,
             pal,
         } = props;
@@ -57,12 +59,12 @@ impl LightboxView {
         } else {
             None
         };
-        let avail_w = if vid_fs {
+        let avail_w = if media_fs {
             (vw - 16.0).max(360.0)
         } else {
             (vw - 88.0).max(360.0)
         };
-        let avail_h = if vid_fs {
+        let avail_h = if media_fs {
             (vh - 68.0).max(240.0)
         } else {
             (vh - top_bar_h - strip_h - 76.0).max(260.0)
@@ -96,10 +98,22 @@ impl LightboxView {
         let total_dur = snap.duration;
 
         let display_frame = snap.frame.or(poster_img);
+        let is_expired_video = snap
+            .error
+            .as_deref()
+            .is_some_and(|e| MediaFailureKind::from_error_str(e) == MediaFailureKind::Expired)
+            || (snap.error.is_none()
+                && display_frame.is_none()
+                && !snap.loading
+                && failure_kind_of(url, 0, 0, cx) == Some(MediaFailureKind::Expired));
         let zoom_val = self.zoom;
         let pan_x = self.pan_x;
         let pan_y = self.pan_y;
-        let vid_radius = if vid_fs || zoom_val > 1.01 { 0.0 } else { 12.0 };
+        let vid_radius = if media_fs || zoom_val > 1.01 {
+            Radius::NONE
+        } else {
+            Radius::LG
+        };
         let frame_w = (vid_w * zoom_val as f32).max(1.0);
         let frame_h = (vid_h * zoom_val as f32).max(1.0);
         let mut canvas = div()
@@ -111,19 +125,20 @@ impl LightboxView {
             .overflow_hidden()
             .bg(pal.stage_bg)
             .border_1()
-            .border_color(pal.white_alpha(if vid_fs { 0.0 } else { 0.14 }))
+            .border_color(pal.white_alpha(if media_fs { 0.0 } else { 0.14 }))
             .flex()
             .items_center()
             .justify_center()
-            .cursor_pointer()
-            .on_click(move |_, _, cx| {
-                cx.stop_propagation();
-                view_toggle.update(cx, |this, cx| {
-                    if this.zoom <= 1.01 {
-                        this.video_player.toggle_play();
-                        cx.notify();
-                    }
-                });
+            .when(!is_expired_video, |d| {
+                d.cursor_pointer().on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    view_toggle.update(cx, |this, cx| {
+                        if this.zoom <= 1.01 {
+                            this.video_player.toggle_play();
+                            cx.notify();
+                        }
+                    });
+                })
             });
 
         let err_open_url = url.to_string();
@@ -168,101 +183,144 @@ impl LightboxView {
         }
 
         if let Some(err) = snap.error.as_ref() {
-            let err_text = format_lightbox_video_error(err, lang);
-            let open_u = err_open_url.clone();
-            let reload_u = err_open_url;
-            let view_reload = cx.entity().clone();
-            canvas = canvas.child(
-                div()
-                    .max_w(px(420.0))
-                    .px(px(20.0))
-                    .py(px(16.0))
-                    .rounded(px(Radius::PANEL))
-                    .bg(pal.stage_bg_alpha(0.92))
-                    .border_1()
-                    .border_color(pal.danger_alpha(0.42))
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(px(12.0))
-                    .child(icon(IconKind::Video, 30.0, pal.stage_danger_fg()))
-                    .child(
-                        div()
-                            .text_size(pal.fs(13.0))
-                            .text_color(pal.stage_text)
-                            .text_center()
-                            .child(err_text),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .justify_center()
-                            .gap(px(8.0))
-                            .child(
-                                div()
-                                    .id("lb-video-err-reload")
-                                    .px(px(14.0))
-                                    .py(px(7.0))
-                                    .rounded_full()
-                                    .bg(pal.stage_surface)
-                                    .border_1()
-                                    .border_color(pal.stage_border)
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.0))
-                                    .text_size(pal.fs(12.0))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(pal.stage_text)
-                                    .cursor_pointer()
-                                    .hover(move |s| s.bg(pal.stage_surface_hover))
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation();
-                                    })
-                                    .on_click(move |_, _, cx| {
-                                        cx.stop_propagation();
-                                        let u = reload_u.clone();
-                                        view_reload.update(cx, |this, cx| {
-                                            this.reload_current_video(u, cx);
-                                        });
-                                    })
-                                    .child(icon(IconKind::RotateCw, 13.0, pal.stage_text))
-                                    .child(t(lang, "Tải lại", "Reload")),
-                            )
-                            .child(
-                                div()
-                                    .id("lb-video-err-open-sys")
-                                    .px(px(14.0))
-                                    .py(px(7.0))
-                                    .rounded_full()
-                                    .bg(pal.accent)
-                                    .text_size(pal.fs(12.0))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(pal.accent_ink)
-                                    .cursor_pointer()
-                                    .hover(move |s| s.bg(pal.accent2))
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation();
-                                    })
-                                    .on_click(move |_, _, cx| {
-                                        cx.stop_propagation();
-                                        let fname = file_name_hint("video", "", &open_u);
-                                        actions::media::view_outside(
-                                            open_u.clone(),
-                                            true,
-                                            fname,
-                                            cx,
-                                        );
-                                    })
-                                    .child(t(
-                                        lang,
-                                        "Mở bằng trình phát hệ thống",
-                                        "Open in system player",
-                                    )),
-                            ),
-                    ),
-            );
+            if MediaFailureKind::from_error_str(err) == MediaFailureKind::Expired {
+                canvas = canvas.child(
+                    div()
+                        .id("lb-video-expired")
+                        .max_w(px(400.0))
+                        .px(px(20.0))
+                        .py(px(16.0))
+                        .rounded(px(Radius::PANEL))
+                        .bg(pal.stage_bg_alpha(0.92))
+                        .border_1()
+                        .border_color(pal.amber_alpha(0.42))
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(icon(IconKind::Video, 30.0, pal.stage_muted))
+                        .child(
+                            div()
+                                .text_size(pal.fs(13.0))
+                                .text_color(pal.stage_text)
+                                .text_center()
+                                .child(t(
+                                    lang,
+                                    "Video đã hết hạn trên máy chủ",
+                                    "Video has expired on server",
+                                )),
+                        )
+                        .child(
+                            div()
+                                .px(px(10.0))
+                                .py(px(3.0))
+                                .rounded(px(Radius::SM))
+                                .bg(pal.amber_alpha(0.18))
+                                .border_1()
+                                .border_color(pal.amber_alpha(0.36))
+                                .text_size(pal.fs(TypeScale::CAPTION))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(pal.amber_fg)
+                                .child(t(lang, "Đã hết hạn", "Expired")),
+                        ),
+                );
+            } else {
+                let err_text = format_lightbox_video_error(err, lang);
+                let open_u = err_open_url.clone();
+                let reload_u = err_open_url;
+                let view_reload = cx.entity().clone();
+                canvas = canvas.child(
+                    div()
+                        .max_w(px(420.0))
+                        .px(px(20.0))
+                        .py(px(16.0))
+                        .rounded(px(Radius::PANEL))
+                        .bg(pal.stage_bg_alpha(0.92))
+                        .border_1()
+                        .border_color(pal.danger_alpha(0.42))
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(12.0))
+                        .child(icon(IconKind::Video, 30.0, pal.stage_danger_fg()))
+                        .child(
+                            div()
+                                .text_size(pal.fs(13.0))
+                                .text_color(pal.stage_text)
+                                .text_center()
+                                .child(err_text),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .justify_center()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .id("lb-video-err-reload")
+                                        .px(px(14.0))
+                                        .py(px(7.0))
+                                        .rounded_full()
+                                        .bg(pal.stage_surface)
+                                        .border_1()
+                                        .border_color(pal.stage_border)
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .text_size(pal.fs(12.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(pal.stage_text)
+                                        .cursor_pointer()
+                                        .hover(move |s| s.bg(pal.stage_surface_hover))
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation();
+                                        })
+                                        .on_click(move |_, _, cx| {
+                                            cx.stop_propagation();
+                                            let u = reload_u.clone();
+                                            view_reload.update(cx, |this, cx| {
+                                                this.reload_current_video(u, cx);
+                                            });
+                                        })
+                                        .child(icon(IconKind::RotateCw, 13.0, pal.stage_text))
+                                        .child(t(lang, "Tải lại", "Reload")),
+                                )
+                                .child(
+                                    div()
+                                        .id("lb-video-err-open-sys")
+                                        .px(px(14.0))
+                                        .py(px(7.0))
+                                        .rounded_full()
+                                        .bg(pal.accent)
+                                        .text_size(pal.fs(12.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(pal.accent_ink)
+                                        .cursor_pointer()
+                                        .hover(move |s| s.bg(pal.accent2))
+                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                            cx.stop_propagation();
+                                        })
+                                        .on_click(move |_, _, cx| {
+                                            cx.stop_propagation();
+                                            let fname = file_name_hint("video", "", &open_u);
+                                            actions::media::view_outside(
+                                                open_u.clone(),
+                                                true,
+                                                fname,
+                                                cx,
+                                            );
+                                        })
+                                        .child(t(
+                                            lang,
+                                            "Mở bằng trình phát hệ thống",
+                                            "Open in system player",
+                                        )),
+                                ),
+                        ),
+                );
+            }
         } else if snap.loading {
             canvas = canvas.child(
                 div()
@@ -277,7 +335,7 @@ impl LightboxView {
                     .text_color(pal.stage_text)
                     .child(t(lang, "Đang tải & giải mã video…", "Buffering video…")),
             );
-        } else if !snap.playing {
+        } else if !snap.playing && !is_expired_video {
             canvas = canvas.child(
                 div()
                     .absolute()
@@ -301,7 +359,7 @@ impl LightboxView {
             );
         }
 
-        let bar_w = if vid_fs {
+        let bar_w = if media_fs {
             (avail_w * 0.92).clamp(420.0, 980.0)
         } else {
             avail_w.clamp(420.0, 860.0).min(avail_w)
@@ -387,18 +445,25 @@ impl LightboxView {
                     .id("lb-vplay-btn")
                     .size(px(32.0))
                     .rounded_full()
-                    .bg(pal.accent)
+                    .bg(if is_expired_video {
+                        pal.stage_surface
+                    } else {
+                        pal.accent
+                    })
+                    .opacity(if is_expired_video { 0.42 } else { 1.0 })
                     .flex()
                     .items_center()
                     .justify_center()
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(pal.accent2))
-                    .on_click(move |_, _, cx| {
-                        cx.stop_propagation();
-                        view_btn_play.update(cx, |this, cx| {
-                            this.video_player.toggle_play();
-                            cx.notify();
-                        });
+                    .when(!is_expired_video, |d| {
+                        d.cursor_pointer()
+                            .hover(move |s| s.bg(pal.accent2))
+                            .on_click(move |_, _, cx| {
+                                cx.stop_propagation();
+                                view_btn_play.update(cx, |this, cx| {
+                                    this.video_player.toggle_play();
+                                    cx.notify();
+                                });
+                            })
                     })
                     .child(icon(
                         if snap.playing {
@@ -409,7 +474,11 @@ impl LightboxView {
                             IconKind::Play
                         },
                         15.0,
-                        pal.accent_ink,
+                        if is_expired_video {
+                            pal.stage_muted
+                        } else {
+                            pal.accent_ink
+                        },
                     )),
             )
             .child(
@@ -496,7 +565,7 @@ impl LightboxView {
                     .id("lb-vfullscreen-btn")
                     .size(px(30.0))
                     .rounded(px(Radius::SM))
-                    .bg(if vid_fs {
+                    .bg(if media_fs {
                         pal.accent_soft
                     } else {
                         pal.white_alpha(0.08)
@@ -507,7 +576,7 @@ impl LightboxView {
                     .cursor_pointer()
                     .hover(move |s| s.bg(pal.stage_surface_hover))
                     .tooltip(move |window, cx| {
-                        Tooltip::new(if vid_fs {
+                        Tooltip::new(if media_fs {
                             t(lang, "Thu nhỏ video (F / Esc)", "Exit Fullscreen (F / Esc)")
                         } else {
                             t(lang, "Phóng to toàn màn hình (F)", "Fullscreen (F)")
@@ -517,13 +586,11 @@ impl LightboxView {
                     .on_click(move |_, window, cx| {
                         cx.stop_propagation();
                         view_fs.update(cx, |this, cx| {
-                            this.video_fullscreen = !this.video_fullscreen;
-                            window.toggle_fullscreen();
-                            cx.notify();
+                            this.toggle_media_fullscreen(window, cx);
                         });
                     })
                     .child(icon(
-                        if vid_fs {
+                        if media_fs {
                             IconKind::Minimize
                         } else {
                             IconKind::Maximize

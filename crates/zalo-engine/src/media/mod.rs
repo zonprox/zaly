@@ -8,8 +8,10 @@ pub(crate) mod download_guard;
 pub(crate) mod http_pool;
 pub mod image_fetch;
 pub mod ocr;
+pub(crate) mod probe;
 pub(crate) mod sticker_download;
 pub mod storage_gc;
+pub(crate) mod thumb_cache;
 pub mod upload;
 pub mod vbg_download;
 pub mod voice;
@@ -18,6 +20,10 @@ pub mod voice_playback;
 pub use image_fetch::{img_bucket, img_cache_key};
 pub use zalo_media::image::ExportedScreenshot;
 pub use zalo_media::video::mp4;
+pub use zalo_media::{
+    decode_image_bytes, decode_image_path, encode_fast_png_bytes, encode_jpeg_bytes,
+    image_has_transparency, resize_and_center_crop_rgba, resize_simd, resize_thumbnail_exact_simd,
+};
 
 #[cfg(test)]
 mod tests;
@@ -26,12 +32,12 @@ mod tests_document;
 #[cfg(test)]
 mod tests_more;
 
-use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
+use zalo_domain::model::media::MediaFailureKind;
 use zalo_domain::model::{
     AccountStorageSummary, DocumentPreviewError, DocumentSource, MediaArchive, MentionSpan,
     ParsedDocument, PreparedVoiceAudio, SendPhotoGroupMeta, UploadError, UploadKind, UploadPlan,
@@ -103,6 +109,26 @@ impl<'a> MediaService<'a> {
         download::photo_thumb_bytes(self.ctx, url, width).await
     }
 
+    pub async fn photo_thumb_bytes_checked(
+        &self,
+        url: &str,
+        width: u32,
+    ) -> Result<Vec<u8>, MediaFailureKind> {
+        download::photo_thumb_bytes_checked(self.ctx, url, width).await
+    }
+
+    pub async fn check_media_available(&self, url: &str) -> Result<(), MediaFailureKind> {
+        probe::check_media_available(self.ctx, url).await
+    }
+
+    pub async fn extract_video_poster_png(
+        &self,
+        path: &Path,
+        target_w: u32,
+    ) -> Result<Vec<u8>, MediaFailureKind> {
+        probe::extract_video_poster_png(path, target_w).await
+    }
+
     pub async fn image_data_uri(&self, url: &str, width: u32) -> Option<String> {
         download::image_data_uri(self.ctx, url, width).await
     }
@@ -122,6 +148,30 @@ impl<'a> MediaService<'a> {
         download::save_for_thread(self.ctx, thread_id, msg_id, kind, url, file_name).await
     }
 
+    pub async fn save_for_thread_with_progress<F>(
+        &self,
+        thread_id: &str,
+        msg_id: &str,
+        kind: &str,
+        url: &str,
+        file_name: &str,
+        on_progress: F,
+    ) -> Result<PathBuf, String>
+    where
+        F: Fn(u64, Option<u64>) + Send + Sync + 'static,
+    {
+        download::save_for_thread_with_progress(
+            self.ctx,
+            thread_id,
+            msg_id,
+            kind,
+            url,
+            file_name,
+            on_progress,
+        )
+        .await
+    }
+
     pub async fn save_original(&self, url: &str, file_name: &str) -> Result<PathBuf, String> {
         download::save_for_thread(self.ctx, "", "", "", url, file_name).await
     }
@@ -133,6 +183,15 @@ impl<'a> MediaService<'a> {
         dest_path: &Path,
     ) -> Result<PathBuf, String> {
         download::export_media_to_path(self.ctx, thread_id, url, dest_path).await
+    }
+
+    pub async fn export_media_to_path_bounded(
+        &self,
+        url: &str,
+        dest_path: &Path,
+        max_bytes: u64,
+    ) -> Result<u64, String> {
+        download::export_media_to_path_bounded(self.ctx, url, dest_path, max_bytes).await
     }
 
     pub async fn save_media_to_cloud(
@@ -482,12 +541,13 @@ pub fn is_zalo_cookie_host(host: &str) -> bool {
     let h = host.trim().trim_end_matches('.').to_ascii_lowercase();
     matches!(
         h.as_str(),
-        "zalo.me" | "zdn.vn" | "zadn.vn" | "zaloapp.com" | "zalo.ai"
+        "zalo.me" | "zdn.vn" | "zadn.vn" | "zaloapp.com" | "zalo.ai" | "mdchat.me"
     ) || h.ends_with(".zalo.me")
         || h.ends_with(".zdn.vn")
         || h.ends_with(".zadn.vn")
         || h.ends_with(".zaloapp.com")
         || h.ends_with(".zalo.ai")
+        || h.ends_with(".mdchat.me")
 }
 
 /// Check whether `host` belongs to an official Zalo or trusted media CDN domain.
@@ -647,7 +707,7 @@ pub fn sanitize_download_name(name: &str, url_path: &str) -> String {
         return String::new();
     }
     let stem = cleaned.split('.').next().unwrap_or("").trim();
-    if is_windows_reserved_device_name(stem) {
+    if download_guard::is_windows_reserved_device_name(stem) {
         format!("_{cleaned}")
     } else {
         cleaned
@@ -907,77 +967,4 @@ pub(crate) fn pct_encode(s: &str) -> String {
         }
     }
     out
-}
-
-pub(crate) fn is_windows_reserved_device_name(stem: &str) -> bool {
-    let up = stem.to_ascii_uppercase();
-    matches!(
-        up.as_str(),
-        "CON"
-            | "PRN"
-            | "AUX"
-            | "NUL"
-            | "COM1"
-            | "COM2"
-            | "COM3"
-            | "COM4"
-            | "COM5"
-            | "COM6"
-            | "COM7"
-            | "COM8"
-            | "COM9"
-            | "LPT1"
-            | "LPT2"
-            | "LPT3"
-            | "LPT4"
-            | "LPT5"
-            | "LPT6"
-            | "LPT7"
-            | "LPT8"
-            | "LPT9"
-    )
-}
-
-pub(crate) fn build_legacy_download_thread_map(
-    ctx: &EngineContext,
-) -> HashMap<String, (String, String)> {
-    let mut map: HashMap<String, (String, String)> = HashMap::new();
-    let rows = ctx.db.legacy_download_message_rows();
-    for (tid, text, content) in rows {
-        if tid.trim().is_empty() {
-            continue;
-        }
-        let c =
-            serde_json::from_str::<serde_json::Value>(&content).unwrap_or(serde_json::Value::Null);
-        let href = c.get("href").and_then(|x| x.as_str()).unwrap_or("");
-        let thumb = c.get("thumb").and_then(|x| x.as_str()).unwrap_or("");
-        let title = c
-            .get("title")
-            .and_then(|x| x.as_str())
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or(&text);
-
-        for url_cand in [href, thumb] {
-            if url_cand.is_empty() {
-                continue;
-            }
-            let url_path = url::Url::parse(url_cand)
-                .ok()
-                .map(|u| u.path().to_string())
-                .unwrap_or_default();
-            let by_title = sanitize_download_name(title, &url_path);
-            if !by_title.is_empty() {
-                map.entry(by_title)
-                    .or_insert_with(|| (tid.clone(), url_cand.to_string()));
-            }
-            if let Some(seg) = url_path.rsplit('/').next().filter(|s| !s.is_empty()) {
-                let by_seg = sanitize_download_name(seg, &url_path);
-                if !by_seg.is_empty() {
-                    map.entry(by_seg)
-                        .or_insert_with(|| (tid.clone(), url_cand.to_string()));
-                }
-            }
-        }
-    }
-    map
 }

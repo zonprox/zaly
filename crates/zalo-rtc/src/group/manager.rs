@@ -413,6 +413,7 @@ pub(crate) fn record_group_call_badge(
             is_group: true,
             is_hidden: false,
             is_muted: false,
+            is_replay: false,
         });
     }
 }

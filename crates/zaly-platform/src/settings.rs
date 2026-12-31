@@ -8,8 +8,9 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use zalo_domain::model::auth::{AccountProfileSummary, AccountProfileTarget};
 pub use zalo_domain::model::settings::{
-    DockRevealMode, ShellSettings, ShellSettingsPatch, StartupWindowPlan, WallpaperConfig,
-    WindowGeometry, default_quick_react_bar, default_quick_replies, sanitize_sound_file_name,
+    DockRevealMode, INFO_PANEL_DEFAULT_W, INFO_PANEL_MAX_W, INFO_PANEL_MIN_W, ShellSettings,
+    ShellSettingsPatch, StartupWindowPlan, WallpaperConfig, WindowGeometry,
+    default_quick_react_bar, default_quick_replies, sanitize_sound_file_name,
 };
 
 use crate::paths::{
@@ -105,9 +106,17 @@ pub fn sanitize_global_shell_settings(settings: &ShellSettings) -> ShellSettings
     out.hide_typing = false;
     out.hide_delivered = false;
     out.hide_seen = false;
+    out.info_panel_width = if out.info_panel_width.is_finite() {
+        out.info_panel_width
+            .clamp(INFO_PANEL_MIN_W, INFO_PANEL_MAX_W)
+    } else {
+        INFO_PANEL_DEFAULT_W
+    };
     out.quick_reply_enabled = true;
     out.quick_replies = default_quick_replies();
     out.download_dir = String::new();
+    out.last_download_dir = String::new();
+    out.auto_download_threads.clear();
     out.anti_recall_enabled = true;
     out.anti_recall_show_inline = true;
     out.anti_recall_prefetch_media = true;
@@ -133,6 +142,8 @@ pub fn merge_account_settings(global: &ShellSettings, account: &ShellSettings) -
     out.quick_reply_enabled = account.quick_reply_enabled;
     out.quick_replies = account.quick_replies.clone();
     out.download_dir = account.download_dir.clone();
+    out.last_download_dir = account.last_download_dir.clone();
+    out.auto_download_threads = account.auto_download_threads.clone();
     out.anti_recall_enabled = account.anti_recall_enabled;
     out.anti_recall_show_inline = account.anti_recall_show_inline;
     out.anti_recall_prefetch_media = account.anti_recall_prefetch_media;
@@ -665,12 +676,22 @@ pub fn save_window_bounds_for_profile(
     }
 }
 
-/// Effective download directory: user-selected `download_dir` if non-empty, otherwise OS
-/// `default_downloads_dir()`.
+/// Effective download directory: valid existing `last_download_dir`, else valid existing
+/// `download_dir`, otherwise OS `default_downloads_dir()`. Never creates deleted directories.
 pub fn effective_download_dir(settings: &ShellSettings) -> PathBuf {
+    let last = settings.last_download_dir.trim();
+    if !last.is_empty() {
+        let p = PathBuf::from(last);
+        if p.is_dir() {
+            return p;
+        }
+    }
     let trimmed = settings.download_dir.trim();
     if !trimmed.is_empty() {
-        return PathBuf::from(trimmed);
+        let p = PathBuf::from(trimmed);
+        if p.is_dir() {
+            return p;
+        }
     }
     default_downloads_dir()
 }
@@ -678,3 +699,84 @@ pub fn effective_download_dir(settings: &ShellSettings) -> PathBuf {
 #[cfg(test)]
 #[path = "settings_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod p3_settings_tests {
+    use super::*;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!(
+            "zaly-p3-settings-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn sanitize_and_merge_isolate_account_download_fields_and_preserve_info_panel_width() {
+        let dir = temp_dir("iso");
+        let mut s = ShellSettings {
+            info_panel_width: 900.0,
+            last_download_dir: "/tmp/alice-last".into(),
+            ..Default::default()
+        };
+        s.auto_download_threads.insert("thread_1".into());
+
+        let global = sanitize_global_shell_settings(&s);
+        assert_eq!(global.info_panel_width, INFO_PANEL_MAX_W);
+        assert!(global.last_download_dir.is_empty());
+        assert!(global.auto_download_threads.is_empty());
+
+        let mut nan_s = s.clone();
+        nan_s.info_panel_width = f32::NAN;
+        assert_eq!(
+            sanitize_global_shell_settings(&nan_s).info_panel_width,
+            INFO_PANEL_DEFAULT_W
+        );
+
+        save_account_settings(&dir, "alice", &s);
+        let alice = load_account_settings(&dir, "alice");
+        assert_eq!(alice.last_download_dir, "/tmp/alice-last");
+        assert!(alice.auto_download_threads.contains("thread_1"));
+
+        let bob = load_account_settings(&dir, "bob");
+        assert!(bob.last_download_dir.is_empty());
+        assert!(bob.auto_download_threads.is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn effective_download_dir_prefers_existing_last_then_download_then_default_without_recreating()
+    {
+        let dir = temp_dir("eff-dl");
+        let last = dir.join("last");
+        let base = dir.join("base");
+        fs::create_dir_all(&last).unwrap();
+        fs::create_dir_all(&base).unwrap();
+
+        let s = ShellSettings {
+            last_download_dir: last.display().to_string(),
+            download_dir: base.display().to_string(),
+            ..Default::default()
+        };
+        assert_eq!(effective_download_dir(&s), last);
+
+        // Delete `last`; must fall back to `base` and never recreate `last`.
+        fs::remove_dir_all(&last).unwrap();
+        assert_eq!(effective_download_dir(&s), base);
+        assert!(!last.exists());
+
+        // Delete `base`; must fall back to default_downloads_dir() without recreating `base`.
+        fs::remove_dir_all(&base).unwrap();
+        assert_eq!(effective_download_dir(&s), default_downloads_dir());
+        assert!(!base.exists());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

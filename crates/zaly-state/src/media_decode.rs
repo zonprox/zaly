@@ -5,6 +5,7 @@ use std::sync::Arc;
 use gpui::RenderImage;
 use image::{Frame, RgbaImage};
 use smallvec::SmallVec;
+use zalo_domain::model::media::MediaFailureKind;
 use zalo_domain::ports::platform::MemoryTrimPort;
 
 use crate::media_pools::{Pool, StickerFrames};
@@ -53,10 +54,19 @@ pub fn rgba_to_render_image(rgba: &[u8], width: u32, height: u32) -> Option<Arc<
 }
 
 pub(crate) fn decode_bounded_dynamic_image(bytes: &[u8]) -> Option<image::DynamicImage> {
-    let dim_reader = image::ImageReader::new(std::io::Cursor::new(bytes))
-        .with_guessed_format()
-        .ok()?;
-    let (w, h) = dim_reader.into_dimensions().ok()?;
+    if let Ok(dim_reader) =
+        image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()
+        && let Ok((w, h)) = dim_reader.into_dimensions()
+        && (w == 0
+            || h == 0
+            || w > MAX_DECODE_DIM
+            || h > MAX_DECODE_DIM
+            || (w as u64).saturating_mul(h as u64) > MAX_DECODE_PIXELS)
+    {
+        return None;
+    }
+    let img = zalo_engine::media::decode_image_bytes(bytes).ok()?;
+    let (w, h) = (img.width(), img.height());
     if w == 0
         || h == 0
         || w > MAX_DECODE_DIM
@@ -65,15 +75,7 @@ pub(crate) fn decode_bounded_dynamic_image(bytes: &[u8]) -> Option<image::Dynami
     {
         return None;
     }
-    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
-        .with_guessed_format()
-        .ok()?;
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(MAX_DECODE_DIM);
-    limits.max_image_height = Some(MAX_DECODE_DIM);
-    limits.max_alloc = Some(MAX_DECODE_ALLOC_BYTES);
-    reader.limits(limits);
-    reader.decode().ok()
+    Some(img)
 }
 
 /// Decode an image with strict dimension/pixel bounds and downscaling for clipboard export.
@@ -94,7 +96,7 @@ pub(crate) fn decode_clipboard_image_and_png(
         let scale = scale_px.min(scale_dim);
         let nw = ((iw as f64) * scale).round().max(1.0) as u32;
         let nh = ((ih as f64) * scale).round().max(1.0) as u32;
-        dyn_img.resize(nw, nh, image::imageops::FilterType::CatmullRom)
+        zalo_engine::media::resize_simd(&dyn_img, nw, nh, image::imageops::FilterType::CatmullRom)
     } else {
         dyn_img
     };
@@ -267,23 +269,67 @@ pub fn decode_bytes_to_render_image_sized(
             let scale = scale_px.min(scale_dim);
             let nw = ((iw as f64) * scale).round().max(1.0) as u32;
             let nh = ((ih as f64) * scale).round().max(1.0) as u32;
-            dyn_img.resize(nw, nh, image::imageops::FilterType::CatmullRom)
+            zalo_engine::media::resize_simd(
+                &dyn_img,
+                nw,
+                nh,
+                image::imageops::FilterType::CatmullRom,
+            )
         } else {
             dyn_img
         }
     } else if iw > target_w {
-        let filter = if target_w <= 256 {
-            image::imageops::FilterType::Triangle
-        } else {
-            image::imageops::FilterType::CatmullRom
-        };
-        dyn_img.resize(target_w, u32::MAX, filter)
+        zalo_engine::media::resize_thumbnail_exact_simd(&dyn_img, target_w)
     } else {
         dyn_img
     };
     let rgba = dyn_img.to_rgba8();
     let (w, h) = rgba.dimensions();
     render_image_from_rgba(w, h, rgba.into_raw())
+}
+
+/// Decode compressed image bytes and center-crop/resize via SIMD to exact `(target_w, target_h)`.
+pub fn decode_cropped_bytes_to_render_image(
+    bytes: &[u8],
+    target_w: u32,
+    target_h: u32,
+    rotate_deg: u32,
+) -> Option<Arc<RenderImage>> {
+    if target_w == 0 || target_h == 0 {
+        return None;
+    }
+    let dyn_img = if gif_header_dims_allowed(bytes) {
+        use image::AnimationDecoder as _;
+        if let Ok(dec) = image::codecs::gif::GifDecoder::new(std::io::Cursor::new(bytes))
+            && let Some(first) = dec.into_frames().flatten().next()
+        {
+            let rgba = first.into_buffer();
+            let (rw, rh) = (rgba.width(), rgba.height());
+            if rw == 0
+                || rh == 0
+                || rw > MAX_DECODE_DIM
+                || rh > MAX_DECODE_DIM
+                || (rw as u64).saturating_mul(rh as u64) > MAX_DECODE_PIXELS
+            {
+                return None;
+            }
+            image::DynamicImage::ImageRgba8(rgba)
+        } else {
+            decode_bounded_dynamic_image(bytes)?
+        }
+    } else {
+        decode_bounded_dynamic_image(bytes)?
+    };
+    let dyn_img = match rotate_deg % 360 {
+        90 => dyn_img.rotate90(),
+        180 => dyn_img.rotate180(),
+        270 => dyn_img.rotate270(),
+        _ => dyn_img,
+    };
+    let cropped =
+        zalo_engine::media::resize_and_center_crop_rgba(&dyn_img, target_w, target_h).ok()?;
+    let (w, h) = cropped.dimensions();
+    render_image_from_rgba(w, h, cropped.into_raw())
 }
 
 pub(crate) fn pad_bgra_transparent(src: &RgbaImage, pad: u32) -> RgbaImage {
@@ -393,24 +439,24 @@ pub(crate) async fn fetch_raw_bytes(
     engine: &zalo_engine::ZaloEngine,
     src: &str,
     width: u32,
-) -> Option<Vec<u8>> {
+) -> Result<Vec<u8>, MediaFailureKind> {
     let src = src.trim();
     if let Some(rest) = src.strip_prefix("data:image/")
         && let Some((_, b64)) = rest.split_once(";base64,")
     {
         if b64.len() > (MAX_BASE64_IMAGE_BYTES / 3) * 4 + 8 {
-            return None;
+            return Err(MediaFailureKind::Expired);
         }
-        return decode_base64(b64.trim());
+        return decode_base64(b64.trim()).ok_or(MediaFailureKind::Expired);
     }
     if src.starts_with("https://")
         || src.starts_with("zasset://localhost/thumb/")
         || src.starts_with("/zasset/thumb/")
         || src.starts_with("vietqr://")
     {
-        return engine.media().photo_thumb_bytes(src, width).await;
+        return engine.media().photo_thumb_bytes_checked(src, width).await;
     }
-    None
+    Err(MediaFailureKind::Expired)
 }
 
 /// Explicitly read bounded bytes from a user-selected local image file (never used for untrusted
@@ -419,7 +465,7 @@ pub(crate) async fn fetch_raw_bytes(
 pub(crate) async fn fetch_local_file_bytes(
     engine: &zalo_engine::ZaloEngine,
     src: &str,
-) -> Option<Vec<u8>> {
+) -> Result<Vec<u8>, MediaFailureKind> {
     let raw = src.trim();
     let path_str = raw.strip_prefix("file://").unwrap_or(raw);
     if path_str.is_empty()
@@ -427,32 +473,86 @@ pub(crate) async fn fetch_local_file_bytes(
         || path_str.starts_with("\\\\")
         || path_str.starts_with("//")
     {
-        return None;
+        return Err(MediaFailureKind::Expired);
     }
     let path = std::path::PathBuf::from(path_str);
-    let meta = tokio::fs::metadata(&path).await.ok()?;
+    let meta = tokio::fs::metadata(&path)
+        .await
+        .map_err(|_| MediaFailureKind::Expired)?;
     if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_LOCAL_IMAGE_READ_BYTES {
-        return None;
+        return Err(MediaFailureKind::Expired);
     }
-    let bytes = tokio::fs::read(&path).await.ok()?;
+    let bytes = tokio::fs::read(&path)
+        .await
+        .map_err(|_| MediaFailureKind::Transient)?;
     if zalo_engine::ZaloEngine::is_encrypted_blob(&bytes) {
         let eng = engine.clone();
         return tokio::task::spawn_blocking(move || eng.decrypt_account_blob("wallpaper", &bytes))
             .await
-            .ok()
-            .and_then(Result::ok);
+            .map_err(|_| MediaFailureKind::Transient)?
+            .map_err(|_| MediaFailureKind::Expired);
     }
-    Some(bytes)
+    Ok(bytes)
+}
+
+/// Map an arbitrary width hint to a discrete GPU cache width tier (`0` = HD original).
+#[inline]
+pub const fn tier_bucket(width: u32) -> u32 {
+    match width {
+        0 => 0,
+        1..=96 => 96,
+        97..=128 => 128,
+        129..=160 => 160,
+        161..=240 => 240,
+        241..=320 => 320,
+        321..=480 => 480,
+        481..=512 => 512,
+        513..=960 => 960,
+        _ => 1400,
+    }
+}
+
+#[inline]
+fn tier_tag(width: u32) -> &'static str {
+    match tier_bucket(width) {
+        0 => "orig",
+        96 => "w96",
+        128 => "w128",
+        160 => "w160",
+        240 => "w240",
+        320 => "w320",
+        480 => "w480",
+        512 => "w512",
+        960 => "w960",
+        _ => "w1400",
+    }
+}
+
+/// Normalize a media source URL/path for GPU cache key matching (`evict_src`, `retry_failed_src`).
+pub(crate) fn canonical_media_key(src: &str) -> String {
+    let trimmed = src.trim();
+    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        zalo_engine::media::media_file_key(trimmed)
+    } else {
+        trimmed.to_string()
+    }
 }
 
 pub fn make_key(src: &str, width: u32, rotate_deg: u32) -> String {
-    let norm = if src.starts_with("http://") || src.starts_with("https://") {
-        zalo_engine::media::img_cache_key(src, width)
-    } else {
-        let bucket = zalo_engine::media::img_bucket(width);
-        format!("{bucket}:{src}")
-    };
-    format!("{}:{norm}", rotate_deg % 360)
+    let norm = canonical_media_key(src);
+    let tier = tier_tag(width);
+    format!("{}:{tier}:{norm}", rotate_deg % 360)
+}
+
+pub fn make_crop_key(src: &str, target_w: u32, target_h: u32, rotate_deg: u32) -> String {
+    let norm = canonical_media_key(src);
+    let phys_w = target_w.clamp(64, 1024);
+    let phys_h = target_h.clamp(64, 1024);
+    format!("crop:{}:{}x{}:{norm}", rotate_deg % 360, phys_w, phys_h)
+}
+
+pub fn make_mp4_poster_key(path: &str, width: u32) -> String {
+    format!("mp4poster:{}:{}", width.clamp(120, 1280), path.trim())
 }
 
 /// Pure-Rust standard Base64 decoder (ignores ASCII whitespace).
@@ -597,5 +697,43 @@ mod tests {
         assert!(!gif_header_dims_allowed(&bad_gif));
         assert!(decode_bytes_to_render_image_sized(&bad_gif, 960, 0).is_none());
         assert!(decode_gif_hover_frames(&bad_gif, 256).is_none());
+    }
+
+    #[test]
+    fn make_key_separates_width_tiers_and_crop_and_poster_keys() {
+        let u1 = "https://cdn.zdn.vn/photo.jpg?ts=111";
+        let u2 = "https://cdn.zdn.vn/photo.jpg?ts=222";
+        let k240 = make_key(u1, 240, 0);
+        let k512 = make_key(u1, 512, 0);
+        let k960 = make_key(u1, 960, 0);
+        let k0 = make_key(u1, 0, 0);
+        assert_ne!(k240, k512);
+        assert_ne!(k512, k960);
+        assert_ne!(k960, k0);
+        // Ephemeral query param differences normalize to the same tier key.
+        assert_eq!(make_key(u1, 512, 0), make_key(u2, 512, 0));
+
+        let crop_k = make_crop_key(u1, 140, 140, 90);
+        assert_eq!(crop_k, "crop:90:140x140:https://cdn.zdn.vn/photo.jpg");
+
+        let poster_k = make_mp4_poster_key("/tmp/clip.mp4", 480);
+        assert_eq!(poster_k, "mp4poster:480:/tmp/clip.mp4");
+    }
+
+    #[test]
+    fn simd_static_and_cropped_decode_produces_exact_dimensions() {
+        let mut rgb = image::RgbImage::new(200, 100);
+        for (x, y, px) in rgb.enumerate_pixels_mut() {
+            *px = image::Rgb([(x % 255) as u8, (y % 255) as u8, 128]);
+        }
+        let jpg = zalo_engine::media::encode_jpeg_bytes(&image::DynamicImage::ImageRgb8(rgb), 85)
+            .expect("encode jpeg");
+        let thumb = decode_bytes_to_render_image_sized(&jpg, 100, 0).expect("simd thumb");
+        assert_eq!(thumb.size(0).width.0, 100);
+        assert_eq!(thumb.size(0).height.0, 50);
+
+        let cropped = decode_cropped_bytes_to_render_image(&jpg, 80, 80, 0).expect("simd crop");
+        assert_eq!(cropped.size(0).width.0, 80);
+        assert_eq!(cropped.size(0).height.0, 80);
     }
 }

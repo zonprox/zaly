@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use zalo_domain::model::{AccountStorageSummary, LocalFileRow, ThreadStorageRow};
 
 use super::{
-    build_legacy_download_thread_map, infer_media_kind, media_file_key, now_ms,
-    sanitize_thread_dir, short_key_hash,
+    infer_media_kind, media_file_key, now_ms, sanitize_download_name, sanitize_thread_dir,
+    short_key_hash,
 };
 use crate::context::EngineContext;
 
@@ -473,6 +473,10 @@ pub(crate) fn run_background_storage_maintenance(ctx: &EngineContext) {
     if moved > 0 {
         tracing::info!("[storage] migrated {moved} legacy files into per-thread folders");
     }
+    let compacted = super::thumb_cache::compact_legacy_png_thumbs(ctx);
+    if compacted > 0 {
+        tracing::info!("[storage] compacted {compacted} legacy PNG thumbnails to JPEG");
+    }
     if let Some((before, after)) = ctx.db.optimize_storage_if_needed() {
         tracing::info!(
             "[db] background storage optimization complete: {:.1} MB -> {:.1} MB (saved {:.1} MB)",
@@ -481,6 +485,48 @@ pub(crate) fn run_background_storage_maintenance(ctx: &EngineContext) {
             before.saturating_sub(after) as f64 / 1_048_576.0
         );
     }
+}
+
+fn build_legacy_download_thread_map(ctx: &EngineContext) -> HashMap<String, (String, String)> {
+    let mut map: HashMap<String, (String, String)> = HashMap::new();
+    let rows = ctx.db.legacy_download_message_rows();
+    for (tid, text, content) in rows {
+        if tid.trim().is_empty() {
+            continue;
+        }
+        let c =
+            serde_json::from_str::<serde_json::Value>(&content).unwrap_or(serde_json::Value::Null);
+        let href = c.get("href").and_then(|x| x.as_str()).unwrap_or("");
+        let thumb = c.get("thumb").and_then(|x| x.as_str()).unwrap_or("");
+        let title = c
+            .get("title")
+            .and_then(|x| x.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(&text);
+
+        for url_cand in [href, thumb] {
+            if url_cand.is_empty() {
+                continue;
+            }
+            let url_path = url::Url::parse(url_cand)
+                .ok()
+                .map(|u| u.path().to_string())
+                .unwrap_or_default();
+            let by_title = sanitize_download_name(title, &url_path);
+            if !by_title.is_empty() {
+                map.entry(by_title)
+                    .or_insert_with(|| (tid.clone(), url_cand.to_string()));
+            }
+            if let Some(seg) = url_path.rsplit('/').next().filter(|s| !s.is_empty()) {
+                let by_seg = sanitize_download_name(seg, &url_path);
+                if !by_seg.is_empty() {
+                    map.entry(by_seg)
+                        .or_insert_with(|| (tid.clone(), url_cand.to_string()));
+                }
+            }
+        }
+    }
+    map
 }
 
 fn file_len(path: &Path) -> u64 {

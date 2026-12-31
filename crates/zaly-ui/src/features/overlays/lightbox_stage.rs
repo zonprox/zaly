@@ -2,17 +2,19 @@
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, Context, ImageSource, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ObjectFit, ScrollDelta, ScrollEvent, SharedString, div, img, px,
+    AnyElement, Context, FontWeight, ImageSource, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ObjectFit, ScrollDelta, ScrollEvent, SharedString, div, img, px,
 };
 use gpui_component::tooltip::Tooltip;
 use zalo_content::preview::clamp_pan;
 use zalo_content::reaction::can_send_reaction;
 use zalo_domain::i18n::{Lang, t};
 use zalo_domain::model as domain;
+use zalo_domain::model::media::MediaFailureKind;
 use zaly_state::{AppRegistry, LightboxItem, media_cache};
 
 use crate::design::icons::{IconKind, icon};
+use crate::design::media_bridge::{failure_kind_of, retry_failed_src};
 use crate::design::theme::{Palette, dark_palette};
 use crate::design::tokens::{Radius, TypeScale};
 use crate::features::chat::reaction::{render_heart_bursts, render_reaction_pills};
@@ -32,7 +34,7 @@ pub(super) struct StageWrapProps<'a> {
     pub vh: f32,
     pub top_bar_h: f32,
     pub strip_h: f32,
-    pub vid_fs: bool,
+    pub media_fs: bool,
     pub lang: Lang,
     pub pal: Palette,
 }
@@ -61,14 +63,18 @@ impl LightboxView {
             vh,
             top_bar_h,
             strip_h,
-            vid_fs,
+            media_fs,
             lang,
             pal,
         } = props;
         let is_video = item.video;
         let multi = total > 1;
-        let stage_w = if vid_fs { vw } else { (vw - 128.0).max(320.0) };
-        let stage_h = if vid_fs {
+        let stage_w = if media_fs {
+            vw
+        } else {
+            (vw - 128.0).max(320.0)
+        };
+        let stage_h = if media_fs {
             vh
         } else {
             (vh - top_bar_h - strip_h - 24.0).max(240.0)
@@ -83,7 +89,7 @@ impl LightboxView {
                     vh,
                     top_bar_h,
                     strip_h,
-                    vid_fs,
+                    media_fs,
                     lang,
                     pal,
                 },
@@ -133,6 +139,7 @@ impl LightboxView {
                 MouseButton::Left,
                 cx.listener(move |this, ev: &MouseDownEvent, _window, cx| {
                     cx.stop_propagation();
+                    this.did_pan_drag = false;
                     if ev.click_count >= 2 {
                         if this.zoom > 1.05 {
                             this.reset_zoom(cx);
@@ -160,6 +167,9 @@ impl LightboxView {
                 }
                 let mx = f32::from(ev.position.x) as f64;
                 let my = f32::from(ev.position.y) as f64;
+                if (mx - sx).hypot(my - sy) > 4.0 {
+                    this.did_pan_drag = true;
+                }
                 this.pan_x = clamp_pan(tx0 + (mx - sx));
                 this.pan_y = clamp_pan(ty0 + (my - sy));
                 cx.notify();
@@ -182,7 +192,18 @@ impl LightboxView {
                     }
                 }),
             )
-            .on_click(|_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                if this.did_pan_drag {
+                    this.did_pan_drag = false;
+                    return;
+                }
+                if this.media_fullscreen {
+                    this.exit_media_fullscreen(window, cx);
+                } else {
+                    this.close(cx);
+                }
+            }))
             .child(stage_inner);
 
         let mut stage_wrap = div()
@@ -195,7 +216,7 @@ impl LightboxView {
             .justify_center()
             .child(stage);
 
-        if multi && !vid_fs {
+        if multi && !media_fs {
             let stage_pal = dark_palette();
             let can_prev = index > 0;
             let can_next = index + 1 < total;
@@ -255,7 +276,7 @@ impl LightboxView {
                 );
         }
 
-        if !vid_fs && let Some(dock) = self.render_reaction_dock(item, lang, cx) {
+        if !media_fs && let Some(dock) = self.render_reaction_dock(item, lang, cx) {
             stage_wrap = stage_wrap.child(
                 div()
                     .absolute()
@@ -283,45 +304,28 @@ impl LightboxView {
 
         let hd_url = if !url.trim().is_empty() { url } else { thumb };
         let loaded_orig = request_lb_image(hd_url, 0, rot, cx);
-        let (display_img, loading_hd) = if let Some(img) = loaded_orig {
-            (Some(img), false)
+        let (display_img, loading_hd, preview_only, hd_fail) = if let Some(img) = loaded_orig {
+            (Some(img), false, false, None)
         } else {
+            let hd_fail = failure_kind_of(hd_url, 0, rot, cx);
             let mc = cx.global::<media_cache::MediaCache>();
             let has_thumb = !thumb.is_empty() && thumb != url;
-            let preview = mc
-                .get_cached(url, 960, rot)
-                .or_else(|| {
+            let mut preview = None;
+            for w in [960u32, 512, 480, 240, 160, 128, 96] {
+                preview = mc.get_cached(url, w, rot).or_else(|| {
                     if has_thumb {
-                        mc.get_cached(thumb, 960, rot)
-                    } else {
-                        None
-                    }
-                })
-                .or_else(|| mc.get_cached(url, 160, rot))
-                .or_else(|| {
-                    if has_thumb {
-                        mc.get_cached(thumb, 160, rot)
-                    } else {
-                        None
-                    }
-                })
-                .or_else(|| mc.get_cached(url, 128, rot))
-                .or_else(|| {
-                    if has_thumb {
-                        mc.get_cached(thumb, 128, rot)
-                    } else {
-                        None
-                    }
-                })
-                .or_else(|| mc.get_cached(url, 96, rot))
-                .or_else(|| {
-                    if has_thumb {
-                        mc.get_cached(thumb, 96, rot)
+                        mc.get_cached(thumb, w, rot)
                     } else {
                         None
                     }
                 });
-            (preview, true)
+                if preview.is_some() {
+                    break;
+                }
+            }
+            let preview_only = preview.is_some() && hd_fail.is_some();
+            let loading_hd = preview.is_some() && hd_fail.is_none();
+            (preview, loading_hd, preview_only, hd_fail)
         };
 
         if let Some(arc_img) = display_img {
@@ -331,7 +335,13 @@ impl LightboxView {
             let fit_scale = (stage_w / nat_w).min(stage_h / nat_h);
             let fit_w = (nat_w * fit_scale * zoom_val as f32).max(1.0);
             let fit_h = (nat_h * fit_scale * zoom_val as f32).max(1.0);
-            let img_radius = if zoom_val <= 1.01 { 10.0 } else { 0.0 };
+            let img_radius = if zoom_val <= 1.01 {
+                Radius::MD
+            } else {
+                Radius::NONE
+            };
+            let stage_pal = dark_palette();
+            let retry_hd = hd_url.to_string();
             div()
                 .relative()
                 .w(px(stage_w))
@@ -342,6 +352,7 @@ impl LightboxView {
                 .justify_center()
                 .child(
                     div()
+                        .id("lb-photo-frame")
                         .relative()
                         .left(px(pan_x as f32))
                         .top(px(pan_y as f32))
@@ -350,6 +361,10 @@ impl LightboxView {
                         .flex()
                         .items_center()
                         .justify_center()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.did_pan_drag = false;
+                        }))
                         .child(
                             img(ImageSource::Render(arc_img))
                                 .w(px(fit_w))
@@ -359,9 +374,9 @@ impl LightboxView {
                         ),
                 )
                 .when(loading_hd, |el| {
-                    let stage_pal = dark_palette();
                     el.child(
                         div()
+                            .id("lb-loading-hd-badge")
                             .absolute()
                             .bottom(px(12.0))
                             .right(px(14.0))
@@ -376,6 +391,158 @@ impl LightboxView {
                             .child(t(lang, "Đang tải bản gốc HD…", "Loading HD original…")),
                     )
                 })
+                .when(preview_only, |el| {
+                    el.child(
+                        div()
+                            .id("lb-preview-only-badge")
+                            .absolute()
+                            .bottom(px(12.0))
+                            .right(px(14.0))
+                            .px(px(10.0))
+                            .py(px(5.0))
+                            .rounded_full()
+                            .bg(stage_pal.stage_bg_alpha(0.86))
+                            .border_1()
+                            .border_color(stage_pal.amber_alpha(0.45))
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .text_size(stage_pal.fs(TypeScale::CALLOUT))
+                            .text_color(stage_pal.amber_fg)
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(|_, _, cx| cx.stop_propagation())
+                            .child(t(
+                                lang,
+                                "Chỉ xem trước (bản gốc lỗi/hết hạn)",
+                                "Preview only (original unavailable)",
+                            ))
+                            .when(hd_fail == Some(MediaFailureKind::Transient), |pill| {
+                                let u = retry_hd.clone();
+                                pill.child(
+                                    div()
+                                        .id("lb-hd-preview-retry")
+                                        .px(px(8.0))
+                                        .py(px(2.0))
+                                        .rounded_full()
+                                        .bg(stage_pal.stage_surface)
+                                        .border_1()
+                                        .border_color(stage_pal.stage_border)
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(4.0))
+                                        .text_size(stage_pal.fs(TypeScale::CAPTION))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(stage_pal.stage_text)
+                                        .cursor_pointer()
+                                        .hover(move |s| s.bg(stage_pal.stage_surface_hover))
+                                        .on_click(move |_, window, cx| {
+                                            cx.stop_propagation();
+                                            retry_failed_src(&u, cx);
+                                            window.refresh();
+                                        })
+                                        .child(icon(IconKind::RotateCw, 11.0, stage_pal.stage_text))
+                                        .child(t(lang, "Tải lại", "Retry")),
+                                )
+                            }),
+                    )
+                })
+                .into_any_element()
+        } else if hd_fail == Some(MediaFailureKind::Expired) {
+            let stage_pal = dark_palette();
+            div()
+                .id("lb-photo-expired")
+                .w(px(300.0))
+                .h(px(200.0))
+                .rounded(px(Radius::PANEL))
+                .bg(stage_pal.white_alpha(0.06))
+                .border_1()
+                .border_color(stage_pal.amber_alpha(0.35))
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(10.0))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .child(icon(IconKind::Image, 32.0, stage_pal.stage_muted))
+                .child(
+                    div()
+                        .text_size(stage_pal.fs(TypeScale::CALLOUT))
+                        .text_color(stage_pal.stage_text)
+                        .child(t(
+                            lang,
+                            "Ảnh đã hết hạn trên máy chủ",
+                            "Photo has expired on server",
+                        )),
+                )
+                .child(
+                    div()
+                        .px(px(10.0))
+                        .py(px(3.0))
+                        .rounded(px(Radius::SM))
+                        .bg(stage_pal.amber_alpha(0.18))
+                        .border_1()
+                        .border_color(stage_pal.amber_alpha(0.36))
+                        .text_size(stage_pal.fs(TypeScale::CAPTION))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(stage_pal.amber_fg)
+                        .child(t(lang, "Đã hết hạn", "Expired")),
+                )
+                .into_any_element()
+        } else if hd_fail == Some(MediaFailureKind::Transient) {
+            let stage_pal = dark_palette();
+            let retry_u = hd_url.to_string();
+            div()
+                .id("lb-photo-transient")
+                .w(px(300.0))
+                .h(px(200.0))
+                .rounded(px(Radius::PANEL))
+                .bg(stage_pal.white_alpha(0.06))
+                .border_1()
+                .border_color(stage_pal.white_alpha(0.12))
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(10.0))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .child(icon(IconKind::Image, 30.0, stage_pal.stage_muted))
+                .child(
+                    div()
+                        .text_size(stage_pal.fs(TypeScale::CALLOUT))
+                        .text_color(stage_pal.stage_text)
+                        .child(t(
+                            lang,
+                            "Không thể tải ảnh (lỗi tạm thời)",
+                            "Failed to load photo (temporary error)",
+                        )),
+                )
+                .child(
+                    div()
+                        .id("lb-img-retry")
+                        .px(px(14.0))
+                        .py(px(6.0))
+                        .rounded_full()
+                        .bg(stage_pal.stage_surface)
+                        .border_1()
+                        .border_color(stage_pal.stage_border)
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .text_size(stage_pal.fs(TypeScale::CALLOUT))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(stage_pal.stage_text)
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(stage_pal.stage_surface_hover))
+                        .on_click(move |_, window, cx| {
+                            cx.stop_propagation();
+                            retry_failed_src(&retry_u, cx);
+                            window.refresh();
+                        })
+                        .child(icon(IconKind::RotateCw, 13.0, stage_pal.stage_text))
+                        .child(t(lang, "Tải lại", "Retry")),
+                )
                 .into_any_element()
         } else {
             let stage_pal = dark_palette();

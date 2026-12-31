@@ -18,7 +18,10 @@ pub(crate) async fn thread_media(
     let acct_dir = ctx.try_account_data_dir().ok();
     let tid = thread_id.to_string();
     let archive = tokio::task::spawn_blocking(move || -> Result<MediaArchive, String> {
-        let rows = db.thread_media_rows(&tid, 1000)?;
+        let mut rows = db.thread_media_rows(&tid, 1000)?;
+        let link_rows = db.thread_plain_link_rows(&tid, 200)?;
+        rows.extend(link_rows);
+        rows.sort_by_key(|a| std::cmp::Reverse(a.3));
         let mut archive = media_from_rows_with_ts(rows, acct_dir.as_deref());
         for item in &mut archive.files {
             if item.href.is_empty() {

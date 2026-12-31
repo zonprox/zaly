@@ -911,4 +911,57 @@ mod tests {
         );
         assert!(overlay.pending_invite_link.is_none());
     }
+
+    #[test]
+    fn incoming_to_incoming_ended_preserves_composer_drafts_and_synthesizes_no_outgoing_bubble() {
+        let mut call_store = crate::stores::CallStore::new();
+        let mut chat_store = crate::stores::ChatStore::new();
+        let mut composer_store = crate::stores::ComposerStore::new();
+
+        composer_store.draft = "Unfinished reply draft".into();
+        composer_store.draft_thread_id = Some("peer-1".into());
+        composer_store.reply_to = Some(domain::Message {
+            id: "orig-1".into(),
+            text: "Quoted message".into(),
+            ..Default::default()
+        });
+        chat_store.messages.push(domain::Message {
+            id: "m-1".into(),
+            text: "Earlier message".into(),
+            ts: 1000,
+            ..Default::default()
+        });
+
+        // Incoming call starts.
+        call_store.call_state = Some(CallUi {
+            call_id: 777,
+            peer_uid: "peer-1".into(),
+            state: CallState::Incoming.as_str().into(),
+            ..CallUi::default()
+        });
+
+        // Incoming call ends without connecting (missed/cancelled/answered elsewhere).
+        apply_non_incoming_call_snapshot(
+            &mut call_store.call_state,
+            domain::CallSnapshot {
+                call_id: 777,
+                peer_uid: "peer-1".into(),
+                state: CallState::IncomingEnded,
+                error: "answered_elsewhere".into(),
+                ..Default::default()
+            },
+        );
+
+        assert!(call_store.call_state.is_none());
+        assert_eq!(composer_store.draft, "Unfinished reply draft");
+        assert_eq!(composer_store.draft_thread_id.as_deref(), Some("peer-1"));
+        assert!(composer_store.reply_to.is_some());
+        assert_eq!(chat_store.messages.len(), 1);
+        assert!(
+            chat_store
+                .messages
+                .iter()
+                .all(|m| m.attachment.as_ref().is_none_or(|a| a.kind != "call"))
+        );
+    }
 }

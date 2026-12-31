@@ -13,12 +13,12 @@ use zaly_state::{AppEvent, AppRegistry, actions};
 
 use crate::design::icons::{IconKind, icon};
 use crate::design::theme::{Palette, palette_of};
-use crate::design::tokens::{Elevation, Layout, Radius, TypeScale};
+use crate::design::tokens::{Layout, TypeScale};
 
 use super::archive::{ArchiveViewData, collect_all_links};
 use super::board::GroupSectionProps;
 use super::board_extras::DangerSectionProps;
-use super::panel_sections::PanelHeroProps;
+use super::panel_sections::{PanelHeroProps, clamp_info_panel_width};
 use super::{current_uid, group_roles, same_group_id};
 
 pub(super) type ClickHandler = Box<dyn Fn(&mut Window, &mut App) + 'static>;
@@ -57,6 +57,8 @@ pub struct InfoPanelView {
     cached_links_key: Option<InfoLinksCacheKey>,
     cached_links: Vec<domain::MediaLink>,
     last_lang: Lang,
+    pub(super) dragging_width: Option<(f32, f32)>,
+    pub(super) live_width: Option<f32>,
     _subs: Vec<Subscription>,
 }
 
@@ -263,6 +265,8 @@ impl InfoPanelView {
             cached_links_key: None,
             cached_links: Vec::new(),
             last_lang: lang,
+            dragging_width: None,
+            live_width: None,
             _subs: subs,
         }
     }
@@ -282,6 +286,8 @@ impl InfoPanelView {
         self.last_tid.clear();
         self.cached_links_key = None;
         self.cached_links.clear();
+        self.dragging_width = None;
+        self.live_width = None;
         for inp in [
             &self.alias_input,
             &self.group_name_input,
@@ -512,6 +518,8 @@ impl Render for InfoPanelView {
             downloading_files,
             is_leader,
             is_admin,
+            persisted_info_w,
+            sidebar_collapsed,
         ) = {
             let info = reg.info.read(cx);
             if !info.show_info {
@@ -565,7 +573,18 @@ impl Render for InfoPanelView {
                 chat.downloading_files.clone(),
                 is_leader,
                 is_admin,
+                settings.shell_settings.info_panel_width,
+                reg.overlay.read(cx).sidebar_collapsed,
             )
+        };
+
+        let live_vw = f32::from(window.viewport_size().width);
+        let is_overlay = live_vw > 100.0 && live_vw < 1160.0;
+        let desired_w = self.live_width.unwrap_or(persisted_info_w);
+        let info_w = if is_overlay {
+            (live_vw - 64.0 - 44.0).clamp(264.0, 312.0)
+        } else {
+            clamp_info_panel_width(desired_w, live_vw, sidebar_collapsed)
         };
 
         self.sync_placeholders(lang, window, cx);
@@ -583,11 +602,15 @@ impl Render for InfoPanelView {
         if let Some(atab) = self.archive_tab {
             return self.render_archive_view(
                 atab,
+                info_w,
                 ArchiveViewData {
                     media: &media,
                     all_links: &all_links,
                     saved_files: &saved_files,
                     downloading: &downloading_files,
+                    is_overlay,
+                    live_vw,
+                    sidebar_collapsed,
                 },
                 lang,
                 pal,
@@ -717,8 +740,9 @@ impl Render for InfoPanelView {
             ));
         }
 
+        let avail_w = (info_w - 28.0).max(200.0);
         body = body
-            .child(self.render_media_preview_section(&media.photos, lang, pal, cx))
+            .child(self.render_media_preview_section(&media.photos, avail_w, lang, pal, cx))
             .child(self.render_files_preview_section(
                 &media.files,
                 &saved_files,
@@ -756,37 +780,21 @@ impl Render for InfoPanelView {
                 pal,
             }));
 
-        let live_vw = f32::from(window.viewport_size().width);
-        let is_overlay = live_vw > 100.0 && live_vw < 1160.0;
-        let info_w = if is_overlay {
-            (live_vw - 64.0 - 44.0).clamp(264.0, 312.0)
-        } else {
-            Layout::INSPECTOR_W
-        };
-        div()
+        let panel = div()
             .id("info-panel")
-            .w(px(info_w))
-            .h_full()
-            .flex_shrink_0()
-            .rounded(px(Radius::PANEL))
-            .bg(pal.bg2)
-            .border_1()
-            .border_color(if is_overlay {
-                pal.border_strong
-            } else {
-                pal.border
-            })
-            .when(is_overlay, |d| {
-                d.shadow(Elevation::floating_panel(pal.is_dark))
-            })
-            .overflow_hidden()
-            .flex()
-            .flex_col()
             .child(top_header)
             .child(identity)
             .child(quick_row)
-            .child(body)
-            .into_any_element()
+            .child(body);
+        self.finalize_panel_container(
+            panel,
+            info_w,
+            is_overlay,
+            live_vw,
+            sidebar_collapsed,
+            pal,
+            cx,
+        )
     }
 }
 

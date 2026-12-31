@@ -6,6 +6,7 @@ use std::sync::Arc;
 use gpui::{App, AsyncApp};
 use zalo_domain::i18n::t;
 use zalo_domain::model as domain;
+use zalo_domain::ports::platform::NotificationPort as _;
 
 use crate::AppRegistry;
 use crate::actions::chat::{load_info_now, refresh_threads_async};
@@ -636,6 +637,7 @@ pub fn mark_all_threads_read(cx: &mut App) {
     if unread_tids.is_empty() {
         return;
     }
+    reg.platform.dismiss_read_threads(&unread_tids);
     let settings = reg.settings.read(cx).shell_settings.clone();
     let hide_delivered = settings.hide_delivered;
     let hide_seen = settings.hide_seen;

@@ -5,12 +5,15 @@ use std::time::Duration;
 use gpui::prelude::*;
 use gpui::{
     App, Context, FocusHandle, Focusable, KeyDownEvent, MouseButton, MouseUpEvent, Subscription,
-    Window, div,
+    Window, div, px,
 };
+use gpui_component::tooltip::Tooltip;
 use zalo_content::preview::{add_deg, file_name_hint, pan_reset_at_neutral};
-use zaly_state::video_player::VideoPlayer;
+use zalo_domain::i18n::t;
+use zaly_state::video_player::{VIDEO_CORRUPT_OR_EMPTY_ERR, VideoPlayer};
 use zaly_state::{AppRegistry, LightboxState, actions, media_cache};
 
+use crate::design::icons::{IconKind, icon};
 use crate::design::theme::palette_of;
 
 use super::lightbox_bars::{
@@ -27,13 +30,15 @@ pub struct LightboxView {
     pub(super) pan_x: f64,
     pub(super) pan_y: f64,
     pub(super) pan_drag: Option<(f64, f64, f64, f64)>,
+    pub(super) did_pan_drag: bool,
     last_slide_key: String,
     was_open: bool,
     pub(super) video_player: VideoPlayer,
     video_url: String,
     video_tick_running: bool,
-    pub(super) video_fullscreen: bool,
-    embedded_window: bool,
+    pub(super) retried_corrupt_cache: bool,
+    pub(super) media_fullscreen: bool,
+    pub(super) embedded_window: bool,
     extra_right_w: f32,
     extra_bottom_h: f32,
     _subs: Vec<Subscription>,
@@ -66,8 +71,10 @@ impl LightboxView {
                 this.pan_x = 0.0;
                 this.pan_y = 0.0;
                 this.pan_drag = None;
+                this.did_pan_drag = false;
                 this.last_slide_key.clear();
-                this.video_fullscreen = false;
+                this.retried_corrupt_cache = false;
+                this.media_fullscreen = false;
                 this.stop_video(cx);
                 if was {
                     AppRegistry::cloned(cx).trim_after_media_viewer_close(cx);
@@ -91,12 +98,14 @@ impl LightboxView {
             pan_x: 0.0,
             pan_y: 0.0,
             pan_drag: None,
+            did_pan_drag: false,
             last_slide_key: String::new(),
             was_open: false,
             video_player: reg.new_video_player(),
             video_url: String::new(),
             video_tick_running: false,
-            video_fullscreen: false,
+            retried_corrupt_cache: false,
+            media_fullscreen: false,
             embedded_window,
             extra_right_w: 0.0,
             extra_bottom_h: 0.0,
@@ -110,6 +119,41 @@ impl LightboxView {
         self.extra_bottom_h = bottom_h.max(0.0);
     }
 
+    pub(super) fn toggle_media_fullscreen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.media_fullscreen = !self.media_fullscreen;
+        if self.media_fullscreen != window.is_fullscreen() {
+            window.toggle_fullscreen();
+        }
+        cx.notify();
+    }
+
+    pub(super) fn exit_media_fullscreen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.media_fullscreen = false;
+        if window.is_fullscreen() {
+            window.toggle_fullscreen();
+        }
+        cx.notify();
+    }
+
+    pub(super) fn should_auto_retry_corrupt_video(&self, err: Option<&str>) -> bool {
+        should_auto_retry_corrupt_video_state(err, self.retried_corrupt_cache)
+    }
+
+    pub(super) fn maybe_self_heal_corrupt_video(
+        &mut self,
+        url: &str,
+        err: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        if !url.trim().is_empty()
+            && self.video_url == url
+            && self.should_auto_retry_corrupt_video(err)
+        {
+            self.retried_corrupt_cache = true;
+            self.begin_video_download(url.to_string(), true, cx);
+        }
+    }
+
     fn stop_video(&mut self, cx: &mut Context<Self>) {
         self.video_player.stop();
         let stale = self.video_player.take_stale_frames();
@@ -117,7 +161,6 @@ impl LightboxView {
             media_cache::MediaCache::enqueue_external_drops_on_app(cx, stale);
         }
         self.video_url.clear();
-        self.video_fullscreen = false;
     }
 
     fn start_video_for_url(&mut self, url: String, cx: &mut Context<Self>) {
@@ -125,6 +168,7 @@ impl LightboxView {
     }
 
     pub(super) fn reload_current_video(&mut self, url: String, cx: &mut Context<Self>) {
+        self.retried_corrupt_cache = true;
         self.begin_video_download(url, true, cx);
     }
 
@@ -157,6 +201,8 @@ impl LightboxView {
                                 return;
                             }
                             view.video_player.open_file_with_probe(path, probe, 0.0);
+                            let err_now = view.video_player.snapshot().error;
+                            view.maybe_self_heal_corrupt_video(&url_probe, err_now.as_deref(), cx);
                             view.ensure_video_tick(cx);
                             cx.notify();
                         });
@@ -187,6 +233,7 @@ impl LightboxView {
         self.video_tick_running = true;
         cx.spawn(async move |this, cx| {
             let mut last_seq = 0u64;
+            let mut last_err: Option<String> = None;
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(24))
@@ -198,7 +245,16 @@ impl LightboxView {
                             return false;
                         }
                         let snap = view.video_player.snapshot();
-                        if snap.frame_seq != last_seq || snap.playing || snap.loading {
+                        if snap.error != last_err {
+                            last_err = snap.error.clone();
+                            let active_u = view.video_url.clone();
+                            view.maybe_self_heal_corrupt_video(
+                                &active_u,
+                                snap.error.as_deref(),
+                                cx,
+                            );
+                            cx.notify();
+                        } else if snap.frame_seq != last_seq || snap.playing || snap.loading {
                             last_seq = snap.frame_seq;
                             cx.notify();
                         }
@@ -215,10 +271,13 @@ impl LightboxView {
 
     pub(super) fn close(&mut self, cx: &mut Context<Self>) {
         self.stop_video(cx);
+        self.media_fullscreen = false;
         self.zoom = 1.0;
         self.pan_x = 0.0;
         self.pan_y = 0.0;
         self.pan_drag = None;
+        self.did_pan_drag = false;
+        self.retried_corrupt_cache = false;
         self.was_open = false;
         if AppRegistry::get(cx).settings.read(cx).ocr_overlay_open {
             actions::ocr::close_ocr_overlay(cx);
@@ -327,27 +386,30 @@ impl LightboxView {
 
     fn handle_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = ev.keystroke.key.as_str();
+        let mods = &ev.keystroke.modifiers;
         let ch = ev.keystroke.key_char.as_deref().unwrap_or("");
         match key {
             "escape" => {
                 cx.stop_propagation();
-                if self.video_fullscreen {
-                    self.video_fullscreen = false;
-                    if window.is_fullscreen() {
-                        window.toggle_fullscreen();
-                    }
+                if AppRegistry::get(cx).settings.read(cx).ocr_overlay_open {
+                    actions::ocr::close_ocr_overlay(cx);
                     cx.notify();
+                } else if self.media_fullscreen {
+                    self.exit_media_fullscreen(window, cx);
                 } else {
                     self.close(cx);
                 }
             }
-            "f" | "F" => {
-                if !self.video_url.is_empty() {
-                    cx.stop_propagation();
-                    self.video_fullscreen = !self.video_fullscreen;
-                    window.toggle_fullscreen();
-                    cx.notify();
-                }
+            "f11" if !mods.alt => {
+                cx.stop_propagation();
+                self.toggle_media_fullscreen(window, cx);
+            }
+            "f" | "F"
+                if (mods.control && mods.platform)
+                    || (!mods.control && !mods.platform && !mods.alt) =>
+            {
+                cx.stop_propagation();
+                self.toggle_media_fullscreen(window, cx);
             }
             "space" => {
                 if !self.video_url.is_empty() {
@@ -456,6 +518,8 @@ impl Render for LightboxView {
             self.pan_x = 0.0;
             self.pan_y = 0.0;
             this_reset_pan_drag(&mut self.pan_drag);
+            self.did_pan_drag = false;
+            self.retried_corrupt_cache = false;
             if AppRegistry::get(cx).settings.read(cx).ocr_overlay_open {
                 actions::ocr::close_ocr_overlay(cx);
             }
@@ -482,13 +546,17 @@ impl Render for LightboxView {
         let url = item.url.clone();
         let is_video = item.video;
         let rot = if is_video { 0 } else { media_rot.get(&url) };
+        if is_video {
+            let err_now = self.video_player.snapshot().error;
+            self.maybe_self_heal_corrupt_video(&url, err_now.as_deref(), cx);
+        }
 
         let vp = window.viewport_size();
         let vw = (f32::from(vp.width) - self.extra_right_w).max(400.0);
         let vh = (f32::from(vp.height) - self.extra_bottom_h).max(320.0);
-        let vid_fs = is_video && self.video_fullscreen;
-        let top_bar_h = if vid_fs { 0.0_f32 } else { 56.0_f32 };
-        let strip_h = if vid_fs {
+        let media_fs = self.media_fullscreen;
+        let top_bar_h = if media_fs { 0.0_f32 } else { 56.0_f32 };
+        let strip_h = if media_fs {
             0.0_f32
         } else if multi {
             84.0_f32
@@ -518,7 +586,7 @@ impl Render for LightboxView {
                 vh,
                 top_bar_h,
                 strip_h,
-                vid_fs,
+                media_fs,
                 lang,
                 pal,
             },
@@ -558,33 +626,74 @@ impl Render for LightboxView {
                     }
                 }),
             )
-            .when(!self.embedded_window, |d| {
-                d.on_click(cx.listener(|this, _, window, cx| {
-                    cx.stop_propagation();
-                    if this.video_fullscreen {
-                        this.video_fullscreen = false;
-                        if window.is_fullscreen() {
-                            window.toggle_fullscreen();
-                        }
-                        cx.notify();
-                    } else {
-                        this.close(cx);
-                    }
-                }))
-            })
-            .when(!vid_fs, |el| el.child(top_bar))
+            .on_click(cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                if this.did_pan_drag {
+                    this.did_pan_drag = false;
+                    return;
+                }
+                if this.media_fullscreen {
+                    this.exit_media_fullscreen(window, cx);
+                } else {
+                    this.close(cx);
+                }
+            }))
+            .when(!media_fs, |el| el.child(top_bar))
             .child(stage_wrap);
 
-        if multi && !vid_fs {
+        if multi && !media_fs {
             root = root
                 .child(self.render_filmstrip(&state, &media_rot, index, total, strip_h, pal, cx));
         }
-        if !vid_fs && let Some(ocr_el) = super::ocr_panel::render_ocr_result_overlay(false, cx) {
+        if media_fs {
+            let view_fs_exit = cx.entity().clone();
+            root = root.child(
+                div()
+                    .id("lb-fs-exit")
+                    .absolute()
+                    .top(px(14.0))
+                    .right(px(16.0))
+                    .size(px(36.0))
+                    .rounded_full()
+                    .bg(pal.stage_bg_alpha(0.76))
+                    .border_1()
+                    .border_color(pal.stage_border)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(pal.stage_surface_hover))
+                    .tooltip(move |window, cx| {
+                        Tooltip::new(t(
+                            lang,
+                            "Thoát toàn màn hình (Esc)",
+                            "Exit fullscreen (Esc)",
+                        ))
+                        .build(window, cx)
+                    })
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        view_fs_exit.update(cx, |this, cx| {
+                            this.exit_media_fullscreen(window, cx);
+                        });
+                    })
+                    .child(icon(IconKind::Close, 16.0, pal.white())),
+            );
+        }
+        if !media_fs && let Some(ocr_el) = super::ocr_panel::render_ocr_result_overlay(false, cx) {
             root = root.child(gpui::deferred(ocr_el).with_priority(70));
         }
 
         root.into_any_element()
     }
+}
+
+pub(crate) fn should_auto_retry_corrupt_video_state(
+    err: Option<&str>,
+    retried_corrupt_cache: bool,
+) -> bool {
+    err == Some(VIDEO_CORRUPT_OR_EMPTY_ERR) && !retried_corrupt_cache
 }
 
 fn this_reset_pan_drag(pan_drag: &mut Option<(f64, f64, f64, f64)>) {
@@ -593,7 +702,10 @@ fn this_reset_pan_drag(pan_drag: &mut Option<(f64, f64, f64, f64)>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{clamp_lb_zoom, filmstrip_window};
+    use super::{
+        VIDEO_CORRUPT_OR_EMPTY_ERR, clamp_lb_zoom, filmstrip_window,
+        should_auto_retry_corrupt_video_state,
+    };
 
     #[test]
     fn filmstrip_window_centers_and_clamps_smoothly() {
@@ -610,5 +722,22 @@ mod tests {
         assert_eq!(clamp_lb_zoom(0.1), 0.5);
         assert_eq!(clamp_lb_zoom(1.25), 1.25);
         assert_eq!(clamp_lb_zoom(5.0), 3.0);
+    }
+
+    #[test]
+    fn corrupt_video_auto_retry_triggers_at_most_once_per_cycle() {
+        assert!(should_auto_retry_corrupt_video_state(
+            Some(VIDEO_CORRUPT_OR_EMPTY_ERR),
+            false
+        ));
+        assert!(!should_auto_retry_corrupt_video_state(
+            Some(VIDEO_CORRUPT_OR_EMPTY_ERR),
+            true
+        ));
+        assert!(!should_auto_retry_corrupt_video_state(
+            Some("network timeout"),
+            false
+        ));
+        assert!(!should_auto_retry_corrupt_video_state(None, false));
     }
 }

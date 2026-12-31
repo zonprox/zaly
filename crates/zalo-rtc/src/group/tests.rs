@@ -402,6 +402,7 @@ fn record_group_call_badge_emits_typed_group_message_with_cli_msg_id() {
             is_group,
             is_hidden,
             is_muted,
+            is_replay,
             ..
         } => {
             assert_eq!(thread_id, "424242424");
@@ -411,6 +412,7 @@ fn record_group_call_badge_emits_typed_group_message_with_cli_msg_id() {
             assert!(*is_group);
             assert!(!*is_hidden);
             assert!(!*is_muted);
+            assert!(!*is_replay);
         }
         other => panic!("expected MessageReceived, got {other:?}"),
     }

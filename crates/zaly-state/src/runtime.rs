@@ -417,52 +417,72 @@ fn run_command_bounded(
     Some(buf)
 }
 
-/// Read an image or file list from the clipboard (supports Wayland `wl-paste` / `arboard`),
+#[cfg(target_os = "linux")]
+fn read_linux_clipboard_from_tool(
+    types_str: &str,
+    fetch_target: impl Fn(&str, usize) -> Option<Vec<u8>>,
+) -> Option<Vec<String>> {
+    if types_str.lines().any(|l| l.trim() == "text/uri-list")
+        && let Some(uri_bytes) = fetch_target("text/uri-list", 256 * 1024)
+    {
+        let paths = parse_uri_list(&String::from_utf8_lossy(&uri_bytes));
+        if !paths.is_empty() {
+            return Some(paths);
+        }
+    }
+    for (mime, ext) in [
+        ("image/gif", "gif"),
+        ("image/webp", "webp"),
+        ("image/png", "png"),
+        ("image/jpeg", "jpg"),
+    ] {
+        if types_str.lines().any(|l| l.trim() == mime)
+            && let Some(img_bytes) = fetch_target(mime, MAX_CLIPBOARD_BYTES)
+            && !img_bytes.is_empty()
+            && let Some(path) = write_private_paste_image(&img_bytes, ext)
+        {
+            return Some(vec![path.to_string_lossy().into_owned()]);
+        }
+    }
+    None
+}
+
+/// Read an image or file list from the clipboard (supports Wayland `wl-paste`, X11 `xclip`, and `arboard`),
 /// preserving animated GIF bytes whenever `image/gif` is offered by the clipboard.
 pub fn read_clipboard_media() -> Option<Vec<String>> {
     #[cfg(target_os = "linux")]
     {
         let on_wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
-        if on_wayland
-            && let Some(types_bytes) = run_command_bounded(
+        if on_wayland {
+            if let Some(types_bytes) = run_command_bounded(
                 "wl-paste",
                 &["--list-types"],
                 64 * 1024,
                 CLIPBOARD_CMD_TIMEOUT,
-            )
-        {
-            let types = String::from_utf8_lossy(&types_bytes);
-            if types.lines().any(|l| l.trim() == "text/uri-list")
-                && let Some(uri_bytes) = run_command_bounded(
-                    "wl-paste",
-                    &["--type", "text/uri-list"],
-                    256 * 1024,
-                    CLIPBOARD_CMD_TIMEOUT,
-                )
-            {
-                let paths = parse_uri_list(&String::from_utf8_lossy(&uri_bytes));
-                if !paths.is_empty() {
-                    return Some(paths);
+            ) {
+                let types = String::from_utf8_lossy(&types_bytes);
+                if let Some(found) = read_linux_clipboard_from_tool(&types, |mime, cap| {
+                    run_command_bounded("wl-paste", &["--type", mime], cap, CLIPBOARD_CMD_TIMEOUT)
+                }) {
+                    return Some(found);
                 }
             }
-            for (mime, ext) in [
-                ("image/gif", "gif"),
-                ("image/webp", "webp"),
-                ("image/png", "png"),
-                ("image/jpeg", "jpg"),
-            ] {
-                if types.lines().any(|l| l.trim() == mime)
-                    && let Some(img_bytes) = run_command_bounded(
-                        "wl-paste",
-                        &["--type", mime],
-                        MAX_CLIPBOARD_BYTES,
-                        CLIPBOARD_CMD_TIMEOUT,
-                    )
-                    && !img_bytes.is_empty()
-                    && let Some(path) = write_private_paste_image(&img_bytes, ext)
-                {
-                    return Some(vec![path.to_string_lossy().into_owned()]);
-                }
+        } else if let Some(targets_bytes) = run_command_bounded(
+            "xclip",
+            &["-selection", "clipboard", "-t", "TARGETS", "-o"],
+            64 * 1024,
+            CLIPBOARD_CMD_TIMEOUT,
+        ) {
+            let targets = String::from_utf8_lossy(&targets_bytes);
+            if let Some(found) = read_linux_clipboard_from_tool(&targets, |mime, cap| {
+                run_command_bounded(
+                    "xclip",
+                    &["-selection", "clipboard", "-t", mime, "-o"],
+                    cap,
+                    CLIPBOARD_CMD_TIMEOUT,
+                )
+            }) {
+                return Some(found);
             }
         }
     }

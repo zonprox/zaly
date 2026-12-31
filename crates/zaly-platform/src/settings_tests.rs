@@ -185,6 +185,7 @@ fn shell_settings_serde_json_roundtrip_keeps_keys() {
         minimize_to_tray: true,
         start_minimized: true,
         sidebar_collapsed: true,
+        info_panel_width: 420.0,
         dock_reveal_mode: DockRevealMode::HoverEdge,
         dock_pill_y_ratio: 0.6,
         composer_fmt_open: true,
@@ -213,6 +214,8 @@ fn shell_settings_serde_json_roundtrip_keeps_keys() {
         quick_react_default: "/-heart".into(),
         quick_react_bar: default_quick_react_bar(),
         download_dir: String::new(),
+        last_download_dir: "/tmp/zaly-downloads".into(),
+        auto_download_threads: ["thread_1".into()].into_iter().collect(),
         anti_recall_enabled: true,
         anti_recall_show_inline: true,
         anti_recall_prefetch_media: true,
@@ -236,7 +239,10 @@ fn shell_settings_serde_json_roundtrip_keeps_keys() {
     let json = serde_json::to_string(&s).unwrap();
     let v: serde_json::Value = serde_json::from_str(&json).unwrap();
     let obj = v.as_object().unwrap();
-    assert_eq!(obj.len(), 64);
+    assert_eq!(obj.len(), 67);
+    assert_eq!(v["info_panel_width"], 420.0);
+    assert_eq!(v["last_download_dir"], "/tmp/zaly-downloads");
+    assert_eq!(v["auto_download_threads"], serde_json::json!(["thread_1"]));
     assert_eq!(v["sound_in_active_chat"], true);
     assert_eq!(v["pin_strangers_group"], true);
     assert!(v["media_viewer_bounds"].is_null());

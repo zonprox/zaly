@@ -5,7 +5,7 @@ fn main() {
 
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let out_dir = std::env::var("OUT_DIR").expect("OUT_DIR must be set by Cargo");
-        let pkg_ver = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.1.0".to_string());
+        let pkg_ver = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.2.0".to_string());
         let (major, minor, patch, ver_str) = parse_windows_version(&pkg_ver);
 
         let version_header = std::path::Path::new(&out_dir).join("zaly_version.h");
@@ -75,7 +75,7 @@ fn main() {
 }
 
 fn parse_windows_version(raw: &str) -> (u16, u16, u16, String) {
-    let base = raw.split(['-', '+']).next().unwrap_or("0.1.0").trim();
+    let base = raw.split(['-', '+']).next().unwrap_or("0.2.0").trim();
     let mut parts = base.split('.');
     let major = parts
         .next()

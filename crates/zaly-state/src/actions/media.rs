@@ -7,6 +7,8 @@ use gpui::{App, AsyncApp};
 use zalo_content::text::bank_card::vietqr_safe_filename;
 use zalo_domain::i18n::{Lang, t};
 use zalo_domain::model::DocumentPreviewError;
+use zalo_domain::model::media::MediaFailureKind;
+use zalo_domain::model::settings::ShellSettingsPatch;
 
 use crate::AppRegistry;
 use crate::actions::chat_helpers::{
@@ -24,6 +26,8 @@ pub use crate::actions::media_album::{
     album_save_key, hydrate_saved_albums, open_or_extract_received_folder, open_saved_album_folder,
     save_album_to_downloads, save_album_to_picked_folder, save_single_album_tile,
 };
+#[path = "media_batch.rs"]
+pub(crate) mod media_batch;
 pub use crate::actions::media_hydrate::{
     fetch_zinstant_payload, hydrate_media_rot_from_disk, resolve_bankcard, resolve_hydrated_rich,
     resolve_link_preview, set_media_rot,
@@ -36,11 +40,33 @@ pub use crate::actions::wallpaper::{
     clear_wallpaper, pick_and_set_wallpaper, set_custom_wallpaper_from_file,
     set_wallpaper_brightness, set_wallpaper_preset, set_wallpaper_style,
 };
+pub use media_batch::{
+    DownloadBatchItem, MAX_AUTO_DOWNLOAD_BYTES, download_selected_msgs, extract_downloadable_items,
+    has_downloadable_selected_msgs, maybe_auto_download_incoming_message,
+};
+
+/// Persist the last successful user-chosen download folder (`last_download_dir`).
+pub fn record_last_download_dir(dir: &Path, cx: &mut App) {
+    let trimmed = dir.to_string_lossy().trim().to_string();
+    if trimmed.is_empty() || !dir.is_dir() {
+        return;
+    }
+    if let Some(reg) = AppRegistry::try_get(cx).cloned() {
+        reg.update_shell_settings(
+            &ShellSettingsPatch {
+                last_download_dir: Some(trimmed),
+                ..Default::default()
+            },
+            cx,
+        );
+    }
+}
 
 /// Normalize HTTP 404/410 CDN expiry errors into a localized `vi`/`en` message.
 pub fn map_media_download_error(err: String, lang: Lang) -> String {
     let lower = err.to_ascii_lowercase();
-    if lower.contains("http 404")
+    if lower.contains("__zaly_media_expired__")
+        || lower.contains("http 404")
         || lower.contains("http 410")
         || lower.contains("404 not found")
         || lower.contains("410 gone")
@@ -103,6 +129,51 @@ pub fn download_file_save_as(url: String, suggested_name: String, cx: &mut App) 
     let default_dir = reg.platform.effective_download_dir();
 
     cx.spawn(async move |cx: &mut AsyncApp| {
+        let eng_probe = Arc::clone(&reg.engine);
+        let url_probe = url.clone();
+        let avail =
+            spawn_bg(async move { eng_probe.media().check_media_available(&url_probe).await })
+                .await;
+        let lang_now = lang_of(&reg, cx);
+        match avail {
+            Ok(Ok(())) => {}
+            Ok(Err(MediaFailureKind::Expired)) => {
+                toast_async_if_guard(
+                    &reg,
+                    &guard,
+                    t(
+                        lang_now,
+                        "Tệp hoặc ảnh đã hết hạn trên máy chủ (404/410)",
+                        "Media or file has expired on server (404/410)",
+                    ),
+                    true,
+                    cx,
+                );
+                return;
+            }
+            Ok(Err(MediaFailureKind::Transient)) | Err(_) => {
+                toast_async_if_guard(
+                    &reg,
+                    &guard,
+                    t(
+                        lang_now,
+                        "Không thể kiểm tra tệp — lỗi mạng tạm thời, vui lòng thử lại",
+                        "Temporary network error checking file, please retry",
+                    ),
+                    true,
+                    cx,
+                );
+                return;
+            }
+        }
+        let still_ok_before_dlg = cx.update(|cx| {
+            let s = reg.session.read(cx);
+            guard.is_valid(s) && !s.app_locked
+        });
+        if !still_ok_before_dlg {
+            return;
+        }
+
         let picked = spawn_bg(async move {
             save_file_dialog_native(&title, default_dir.as_path(), &suggested_name).await
         })
@@ -140,6 +211,9 @@ pub fn download_file_save_as(url: String, suggested_name: String, cx: &mut App) 
                     let s = reg.session.read(cx);
                     if !guard.is_valid(s) || s.app_locked {
                         return;
+                    }
+                    if let Some(parent) = saved_path.parent() {
+                        record_last_download_dir(parent, cx);
                     }
                     reg.chat.update(cx, |c, cx| {
                         c.saved_files.insert(url, saved_str.clone());
@@ -199,6 +273,7 @@ pub fn open_or_download_file(idx: usize, reveal: bool, cx: &mut App) {
             true
         } else {
             c.downloading_files.insert(url.clone());
+            c.file_download_progress.insert(url.clone(), (0, None));
             cx.notify();
             false
         }
@@ -217,19 +292,24 @@ pub fn open_or_download_file(idx: usize, reveal: bool, cx: &mut App) {
     let guard = reg.session_guard(cx);
 
     cx.spawn(async move |cx: &mut AsyncApp| {
-        let engine = Arc::clone(&reg.engine);
-        let url_bg = url.clone();
-        let res = spawn_bg(async move {
-            engine
-                .media()
-                .save_for_thread(&tid, &msg_id, &kind, &url_bg, &hint)
-                .await
-        })
+        let res = media_batch::run_thread_download_with_progress(
+            &reg,
+            &guard,
+            media_batch::ThreadDownloadReq {
+                tid,
+                msg_id,
+                kind,
+                url: url.clone(),
+                hint,
+            },
+            cx,
+        )
         .await;
 
         cx.update(|cx| {
             reg.chat.update(cx, |c, cx| {
                 c.downloading_files.remove(&url);
+                c.file_download_progress.remove(&url);
                 cx.notify();
             });
             let s = reg.session.read(cx);
@@ -561,6 +641,7 @@ pub fn save_archive_file_for_thread(url: String, hint: String, cx: &mut App) {
     let inserted = reg.chat.update(cx, |c, cx| {
         let ok = c.downloading_files.insert(url.clone());
         if ok {
+            c.file_download_progress.insert(url.clone(), (0, None));
             cx.notify();
         }
         ok
@@ -569,21 +650,26 @@ pub fn save_archive_file_for_thread(url: String, hint: String, cx: &mut App) {
         return;
     }
     let guard = reg.session_guard(cx);
-    let engine = Arc::clone(&reg.engine);
 
     cx.spawn(async move |cx: &mut AsyncApp| {
-        let url_bg = url.clone();
-        let res = spawn_bg(async move {
-            engine
-                .media()
-                .save_for_thread(&tid, "", "file", &url_bg, &hint)
-                .await
-        })
+        let res = media_batch::run_thread_download_with_progress(
+            &reg,
+            &guard,
+            media_batch::ThreadDownloadReq {
+                tid,
+                msg_id: String::new(),
+                kind: "file".into(),
+                url: url.clone(),
+                hint,
+            },
+            cx,
+        )
         .await;
 
         cx.update(|cx| {
             reg.chat.update(cx, |c, cx| {
                 c.downloading_files.remove(&url);
+                c.file_download_progress.remove(&url);
                 cx.notify();
             });
             let s = reg.session.read(cx);
@@ -599,7 +685,10 @@ pub fn save_archive_file_for_thread(url: String, hint: String, cx: &mut App) {
                     });
                     reveal_in_folder(&saved_str);
                 }
-                Ok(Err(e)) => reg.show_toast(e, true, cx),
+                Ok(Err(e)) => {
+                    let lang = reg.lang(cx);
+                    reg.show_toast(map_media_download_error(e, lang), true, cx);
+                }
                 Err(e) => reg.show_toast(e.to_string(), true, cx),
             }
         });

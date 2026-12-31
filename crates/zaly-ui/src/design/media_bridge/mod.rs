@@ -11,6 +11,7 @@ use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
 use gpui::{App, AsyncApp, Global, RenderImage};
+use zalo_domain::model::media::MediaFailureKind;
 use zalo_domain::model::sticker::StickerFetchHint;
 use zaly_state::media_cache::{MediaCache, StickerFrames};
 use zaly_state::{AppEvent, AppRegistry};
@@ -335,6 +336,91 @@ pub fn request_local_image(
     }
     spawn_media_notify_task(sig_rx, cx);
     None
+}
+
+pub fn request_cropped_image(
+    src: &str,
+    phys_w: u32,
+    phys_h: u32,
+    rot: u32,
+    cx: &mut App,
+) -> Option<Arc<RenderImage>> {
+    let src = src.trim();
+    if src.is_empty() {
+        return None;
+    }
+    let cache = cx.try_global::<MediaCache>()?.clone();
+    if let Some(hit) = cache.get_cached_cropped(src, phys_w, phys_h, rot) {
+        return Some(hit);
+    }
+    let reg = AppRegistry::try_get(cx)?;
+    let (sig_tx, sig_rx) = oneshot_signal();
+    if let Some(hit) =
+        reg.request_cropped_image(&cache, src.to_string(), phys_w, phys_h, rot, move |key| {
+            sig_tx.send(key);
+        })
+    {
+        return Some(hit);
+    }
+    spawn_media_notify_task(sig_rx, cx);
+    None
+}
+
+pub fn request_mp4_poster(
+    local_path: &str,
+    target_w: u32,
+    cx: &mut App,
+) -> Option<Arc<RenderImage>> {
+    let local_path = local_path.trim();
+    if local_path.is_empty() {
+        return None;
+    }
+    let cache = cx.try_global::<MediaCache>()?.clone();
+    if let Some(hit) = cache.get_cached_mp4_poster(local_path, target_w) {
+        return Some(hit);
+    }
+    let reg = AppRegistry::try_get(cx)?;
+    let (sig_tx, sig_rx) = oneshot_signal();
+    if let Some(hit) =
+        reg.request_mp4_poster(&cache, local_path.to_string(), target_w, move |key| {
+            sig_tx.send(key);
+        })
+    {
+        return Some(hit);
+    }
+    spawn_media_notify_task(sig_rx, cx);
+    None
+}
+
+pub fn failure_kind_of(src: &str, width: u32, rot: u32, cx: &App) -> Option<MediaFailureKind> {
+    cx.try_global::<MediaCache>()
+        .and_then(|c| c.failure_kind_of(src, width, rot))
+}
+
+pub fn failure_kind_of_cropped(
+    src: &str,
+    phys_w: u32,
+    phys_h: u32,
+    rot: u32,
+    cx: &App,
+) -> Option<MediaFailureKind> {
+    cx.try_global::<MediaCache>()
+        .and_then(|c| c.failure_kind_of_cropped(src, phys_w, phys_h, rot))
+}
+
+pub fn retry_failed_src(src: &str, cx: &mut App) {
+    let trimmed = src.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    MediaCache::retry_failed_src_on_app(cx, trimmed);
+    if let Some(reg) = AppRegistry::try_get(cx).cloned() {
+        reg.overlay.update(cx, |o, cx| {
+            o.media_cache_rev = o.media_cache_rev.wrapping_add(1);
+            cx.notify();
+        });
+        reg.chat.update(cx, |_, cx| cx.notify());
+    }
 }
 
 pub fn request_emoji(pos: &str, cx: &mut App) -> Option<Arc<RenderImage>> {

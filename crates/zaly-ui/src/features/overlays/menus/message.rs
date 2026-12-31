@@ -13,10 +13,10 @@ use crate::design::theme::palette_of;
 use crate::features::chat::rows::media_run_for_idx;
 
 use super::{
-    CtxRowProps, MENU_W, MessageTargetKey, SUB_W, build_menu_ctx, clamp_submenu_pos,
-    close_active_popovers, ctx_panel, ctx_row, ctx_sep, live_viewport, media_menu_of, menu_h,
-    menu_items_for_tile, more_items, open_quick_react_menu, popover_backdrop,
-    resolve_message_menu_target,
+    CtxRowProps, MENU_W, MessageTargetKey, SUB_W, active_menu_selected_text, build_menu_ctx,
+    clamp_submenu_pos, close_active_popovers, ctx_panel, ctx_row, ctx_sep, live_viewport,
+    media_menu_of, menu_h, menu_items_for_tile, more_items, open_quick_react_menu,
+    popover_backdrop, resolve_message_menu_target,
 };
 
 fn run_msg_action(
@@ -218,7 +218,10 @@ pub fn render_message_menu(window: &mut Window, cx: &mut App) -> Option<AnyEleme
         let is_group = thread.as_ref().is_some_and(|th| th.group);
         let album_len = media_run_for_idx(&ch.messages, is_group, idx, offset).len();
         let s = reg.settings.read(cx);
-        let ctx = build_menu_ctx(&m, thread.as_ref(), s.shell_settings.ocr_enabled);
+        let mut ctx = build_menu_ctx(&m, thread.as_ref(), s.shell_settings.ocr_enabled);
+        if !single_tile {
+            ctx.selected_text = active_menu_selected_text(cx);
+        }
         (
             s.lang(),
             palette_of(s),
@@ -295,6 +298,44 @@ pub fn render_message_menu(window: &mut Window, cx: &mut App) -> Option<AnyEleme
 
     for flag in &items {
         match *flag {
+            "copyselected" => {
+                let sel_text = ctx.selected_text.clone().unwrap_or_default();
+                let ov_h = reg.overlay.clone();
+                let on_hover = Box::new(move |hovered: &bool, _w: &mut Window, cx: &mut App| {
+                    if *hovered {
+                        let is_more = matches!(
+                            ov_h.read(cx).active_menu,
+                            Some(ActiveMenu::Message { more: true, .. })
+                        );
+                        if is_more {
+                            ov_h.update(cx, |o, cx| {
+                                if let Some(ActiveMenu::Message { more, .. }) = &mut o.active_menu {
+                                    *more = false;
+                                    cx.notify();
+                                }
+                            });
+                        }
+                    }
+                });
+                panel = panel.child(ctx_row(
+                    CtxRowProps {
+                        id: "mctx-copyselected".into(),
+                        kind: IconKind::Copy,
+                        label: t(lang, "Sao chép đoạn đã chọn", "Copy selected text").into(),
+                        danger: false,
+                        has_chevron: false,
+                        active: false,
+                        pal,
+                        on_hover: Some(on_hover),
+                    },
+                    move |_, cx| {
+                        close_active_popovers(cx);
+                        if !sel_text.trim().is_empty() {
+                            actions::message_archive::copy_text(&sel_text, cx);
+                        }
+                    },
+                ));
+            }
             "reply" => {
                 panel = panel.child(act_row(
                     "mctx-reply",

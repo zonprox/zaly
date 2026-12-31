@@ -7,7 +7,6 @@ use gpui::prelude::*;
 use gpui::{
     AnyElement, App, ElementId, FontWeight, Hsla, MouseButton, SharedString, Window, div, px,
 };
-use gpui_component::text::TextView;
 use zalo_content::color::sanitize_hex_color;
 use zalo_content::rtf::{
     MAX_LIST_LEVEL, RtfDocument, RtfListKind, RtfRun, format_ordered_marker,
@@ -24,6 +23,7 @@ use crate::design::tokens::Radius;
 
 use super::meta::{extract_card_bg_gradient, parse_hex_color};
 use super::text::{measure_wrapped_text_width, render_async_emoji_sprite};
+use super::text_select::{TrackedHtmlTextProps, render_tracked_html_text};
 
 struct RtfRunStyle {
     fsz: f32,
@@ -122,6 +122,7 @@ fn push_rtf_run_into_row(
     max_inner_w: f32,
     tok_idx: &mut usize,
     elem_budget: &mut usize,
+    window: &mut Window,
     cx: &mut App,
 ) -> gpui::Div {
     if *elem_budget == 0 {
@@ -168,15 +169,21 @@ fn push_rtf_run_into_row(
                                 "rtf-sel-{:x}-{}-{}",
                                 style.seed, style.line_idx, *tok_idx
                             )));
-                            row = row.child(
-                                div().w(px(fit_w)).max_w_full().min_w(px(0.0)).child(
-                                    TextView::html(seg_id, html)
-                                        .selectable(true)
-                                        .text_size(pal.fs(fsz))
-                                        .line_height(line_h)
-                                        .text_color(style.fg),
+                            row = row.child(div().w(px(fit_w)).max_w_full().min_w(px(0.0)).child(
+                                render_tracked_html_text(
+                                    TrackedHtmlTextProps {
+                                        msg_idx: None,
+                                        id: seg_id,
+                                        html: &html,
+                                        font_px: fsz,
+                                        line_h,
+                                        color: style.fg,
+                                        pal,
+                                    },
+                                    window,
+                                    cx,
                                 ),
-                            );
+                            ));
                         }
                         TextLinkPart::Url(url) => {
                             let link_key =
@@ -280,7 +287,7 @@ pub(super) fn render_rtf_document(
     inner_text_max_w: f32,
     pal: Palette,
     lang: Lang,
-    window: &Window,
+    window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
     let card_bg = doc.card_bg.as_deref().and_then(extract_card_bg_gradient);
@@ -417,15 +424,21 @@ pub(super) fn render_rtf_document(
             let line_id =
                 ElementId::Name(SharedString::from(format!("rtf-line-{seed:x}-{line_idx}")));
             elem_budget = elem_budget.saturating_sub(1);
-            row = row.child(
-                div().w(px(fit_w)).max_w_full().min_w(px(0.0)).child(
-                    TextView::html(line_id, html)
-                        .selectable(true)
-                        .text_size(pal.fs(line_fsz))
-                        .line_height(line_h)
-                        .text_color(line_fg),
+            row = row.child(div().w(px(fit_w)).max_w_full().min_w(px(0.0)).child(
+                render_tracked_html_text(
+                    TrackedHtmlTextProps {
+                        msg_idx: None,
+                        id: line_id,
+                        html: &html,
+                        font_px: line_fsz,
+                        line_h,
+                        color: line_fg,
+                        pal,
+                    },
+                    window,
+                    cx,
                 ),
-            );
+            ));
             wrap = wrap.child(row);
             continue;
         }
@@ -452,6 +465,7 @@ pub(super) fn render_rtf_document(
                 line_max_w,
                 &mut tok_idx,
                 &mut elem_budget,
+                window,
                 cx,
             );
         }

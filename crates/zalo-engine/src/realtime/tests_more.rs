@@ -7,8 +7,10 @@ use serde_json::{Value, json};
 use zalo_domain::events::DomainEvent;
 use zalo_storage::{CacheMessage, ConversationLastUpdate};
 
-use super::dispatcher::dispatch_chat;
-use super::queue::{QueueReq, next_queue_page, register_pending_queue};
+use super::dispatcher::{dispatch_chat, is_replay_ws_frame};
+use super::queue::{
+    MAX_OPEN_QUEUES, QueueReq, collect_queues_for_open, next_queue_page, register_pending_queue,
+};
 use super::runner::{server_heartbeat_secs, wall_clock_jumped_from_sleep};
 use super::tests::ctx_with_events;
 
@@ -744,4 +746,99 @@ fn malformed_clear_unread_and_self_seen_missing_target_do_not_emit_bogus_clears(
         cleared.is_empty(),
         "malformed clearUnreadInfo/controls or targetless self-seen must not emit UnreadCleared: {cleared:?}"
     );
+}
+
+#[test]
+fn reconnect_collect_queues_appends_missing_offline_queues_once_with_cap() {
+    let payload = json!({"data": {"qCmds": [{"cmd": 501, "subCmd": 0, "queueName": "live_1v1"}]}});
+    let initial = collect_queues_for_open(&payload, false);
+    assert_eq!(initial.queues.len(), 1);
+
+    let reconnected = collect_queues_for_open(&payload, true);
+    let pairs: Vec<(u16, u8)> = reconnected
+        .queues
+        .iter()
+        .map(|(c, s, _)| (*c, *s))
+        .collect();
+    assert_eq!(pairs, vec![(501, 0), (510, 1), (511, 1)]);
+
+    let already_has_510 = json!({"data": {"qCmds": [
+        {"cmd": 510, "subCmd": 1, "queueName": "offline_1v1"},
+        {"cmd": 521, "subCmd": 0, "queueName": "group_live"}
+    ]}});
+    let recon_dedup = collect_queues_for_open(&already_has_510, true);
+    let pairs2: Vec<(u16, u8)> = recon_dedup
+        .queues
+        .iter()
+        .map(|(c, s, _)| (*c, *s))
+        .collect();
+    assert_eq!(pairs2, vec![(510, 1), (521, 0), (511, 1)]);
+
+    let full_items: Vec<Value> = (0..MAX_OPEN_QUEUES)
+        .map(|i| json!({"cmd": 500 + (i as u64 % 90), "subCmd": (i as u64 / 90) + 10, "queueName": format!("q{i}")}))
+        .collect();
+    let full_payload = json!({"data": {"qCmds": full_items}});
+    let capped = collect_queues_for_open(&full_payload, true);
+    assert_eq!(capped.queues.len(), MAX_OPEN_QUEUES);
+}
+
+#[test]
+fn dispatch_chat_classifies_offline_replays_vs_live_521_group_pushes() {
+    assert!(is_replay_ws_frame(510, 1));
+    assert!(is_replay_ws_frame(511, 1));
+    assert!(is_replay_ws_frame(512, 0));
+    assert!(is_replay_ws_frame(521, 1));
+    assert!(!is_replay_ws_frame(521, 0));
+    assert!(!is_replay_ws_frame(501, 0));
+
+    let (ctx, mut rx, _dir) = ctx_with_events();
+    let cases = [
+        (510u64, 1u64, "msgs", "m_rep_510", true),
+        (511u64, 1u64, "groupMsgs", "m_rep_511", true),
+        (521u64, 1u64, "groupMsgs", "m_rep_521_1", true),
+        (521u64, 0u64, "groupMsgs", "m_live_521_0", false),
+        (501u64, 0u64, "msgs", "m_live_501_0", false),
+    ];
+    for (cmd, sub, bucket, mid, expect_replay) in cases {
+        let msg = if bucket == "groupMsgs" {
+            json!({
+                "uidFrom": "peer_u",
+                "idTo": "grp_1",
+                "msgKey": "group/grp_1",
+                "msgType": "webchat",
+                "content": format!("msg {mid}"),
+                "ts": "1700000100000",
+                "msgId": mid,
+                "dName": "Peer"
+            })
+        } else {
+            json!({
+                "uidFrom": "peer_u",
+                "idTo": "me1",
+                "msgType": "webchat",
+                "content": format!("msg {mid}"),
+                "ts": "1700000100000",
+                "msgId": mid,
+                "dName": "Peer"
+            })
+        };
+        let frame = json!({
+            "cmd": cmd,
+            "subCmd": sub,
+            "data": { bucket: [msg] }
+        });
+        dispatch_chat(&ctx, "me1", &frame);
+        match rx.try_recv().expect("MessageReceived") {
+            DomainEvent::MessageReceived {
+                msg_id, is_replay, ..
+            } => {
+                assert_eq!(msg_id, mid);
+                assert_eq!(
+                    is_replay, expect_replay,
+                    "cmd={cmd} sub={sub} expected is_replay={expect_replay}"
+                );
+            }
+            other => panic!("unexpected event: {other:?}"),
+        }
+    }
 }

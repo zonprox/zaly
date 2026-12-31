@@ -598,6 +598,55 @@ impl InfoPanelView {
                     )
                     .child(render_toggle_switch(hid, true, pal)),
             );
+
+            let auto_dl_on = AppRegistry::get(cx)
+                .settings
+                .read(cx)
+                .shell_settings
+                .auto_download_threads
+                .contains(tid);
+            let tid_ad = tid.to_string();
+            sec_security = sec_security.child(
+                div()
+                    .id("info-sec-autodl-row")
+                    .px(px(9.0))
+                    .py(px(8.0))
+                    .rounded(px(Radius::SM))
+                    .bg(pal.surface2)
+                    .border_1()
+                    .border_color(pal.border)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(pal.surface3))
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        let _ = AppRegistry::cloned(cx).update_shell_settings(
+                            &domain::settings::ShellSettingsPatch {
+                                toggle_auto_download_thread: Some((tid_ad.clone(), !auto_dl_on)),
+                                ..Default::default()
+                            },
+                            cx,
+                        );
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .child(icon(IconKind::Download, 15.0, pal.muted))
+                            .child(div().text_size(pal.fs(12.0)).text_color(pal.text).child(t(
+                                lang,
+                                "Tự động tải ảnh/tệp (≤ 20 MB)",
+                                "Auto-download media & files (≤ 20 MB)",
+                            ))),
+                    )
+                    .child(render_toggle_switch(auto_dl_on, true, pal)),
+            );
         }
         sec_security.into_any_element()
     }

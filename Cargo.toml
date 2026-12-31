@@ -31,7 +31,7 @@ default-members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 license = "GPL-3.0-only"
 authors = ["Muối"]
@@ -79,6 +79,7 @@ ctr = "0.10"
 curve25519-dalek = "5"
 embed-resource = "3.0"
 fabric_av1 = "0.1"
+fast_image_resize = "6"
 flate2 = "1"
 futures-lite = "2"
 futures-util = "0.3"
@@ -141,6 +142,8 @@ x11rb = { version = "0.14", default-features = false }
 zbus = { version = "6", default-features = false }
 zip = { version = "9.10", default-features = false, features = ["deflate"] }
 zstd = "0.14"
+zune-core = "0.5"
+zune-jpeg = "0.5"
 
 [profile.dev]
 opt-level = 2

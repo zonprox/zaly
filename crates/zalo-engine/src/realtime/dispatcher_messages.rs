@@ -95,6 +95,7 @@ pub(super) fn dispatch_messages(
     data: &Value,
     effective_me_uid: &str,
     is_me: &dyn Fn(&str) -> bool,
+    is_replay: bool,
 ) {
     let u1: Vec<&Value> = data
         .get("msgs")
@@ -476,6 +477,7 @@ pub(super) fn dispatch_messages(
                     is_group: is_group_push,
                     is_hidden,
                     is_muted,
+                    is_replay,
                 });
             }
             if group_info_invalidated {
@@ -506,6 +508,7 @@ pub(super) fn dispatch_messages(
             is_group: is_group_push,
             is_hidden,
             is_muted,
+            is_replay,
         });
         if pin_action {
             ctx.emit(DomainEvent::PinUpdated {

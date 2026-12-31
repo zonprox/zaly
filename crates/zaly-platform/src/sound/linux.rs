@@ -6,34 +6,28 @@ use std::sync::Arc;
 use tracing::debug;
 
 use super::{
-    SoundPlaybackState, choose_player, is_valid_local_audio_file, player_args,
-    ring_should_continue, spawn_player, track_oneshot_child, which,
+    AudioRole, SoundPlaybackState, is_valid_local_audio_file, ring_should_continue,
+    spawn_player_with_role, track_oneshot_child,
 };
 
 pub fn play_oneshot(file: &Path, state: &Arc<SoundPlaybackState>) {
     if !is_valid_local_audio_file(file) {
         return;
     }
-    let is_wav = file
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("wav"));
-    let Some(player) = choose_player(which, is_wav) else {
-        debug!("[shell] no audio player available — skipping sound");
-        return;
-    };
-    let mut cmd = std::process::Command::new(player);
-    cmd.args(player_args(player, file))
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    match cmd.spawn() {
-        Ok(child) => track_oneshot_child(state, child),
-        Err(_) => debug!("[shell] failed to spawn {player} — skipping sound"),
+    match spawn_player_with_role(file, AudioRole::Notification) {
+        Some(child) => track_oneshot_child(state, child),
+        None => debug!("[shell] no audio player available or failed to spawn — skipping sound"),
     }
 }
 
 pub fn play_preview(file: &Path, state: &Arc<SoundPlaybackState>) {
-    if let Some(child) = spawn_player(file)
+    if let Ok(mut g) = state.preview_child.lock()
+        && let Some(mut prev) = g.take()
+    {
+        let _ = prev.kill();
+        let _ = prev.wait();
+    }
+    if let Some(child) = spawn_player_with_role(file, AudioRole::Media)
         && let Ok(mut g) = state.preview_child.lock()
     {
         if let Some(mut prev) = g.take() {
@@ -49,7 +43,7 @@ pub fn start_ringtone_loop(file: PathBuf, state: Arc<SoundPlaybackState>, genera
         .name("zaly-linux-ringtone".into())
         .spawn(move || {
             while ring_should_continue(&state, generation) {
-                let Some(mut child) = spawn_player(&file) else {
+                let Some(mut child) = spawn_player_with_role(&file, AudioRole::Ringtone) else {
                     break;
                 };
                 if let Ok(mut g) = state.ring_child.lock() {

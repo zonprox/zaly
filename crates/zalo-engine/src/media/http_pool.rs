@@ -4,9 +4,44 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use super::photo_host_allowed;
+use super::{is_zalo_cookie_host, photo_host_allowed};
 
-const MAX_MEDIA_REDIRECTS: usize = 5;
+pub(crate) const MAX_MEDIA_REDIRECTS: usize = 5;
+
+/// Evaluate whether a redirect from `initiating` to `target` is permitted for media fetches.
+///
+/// - Targets must not carry userinfo (`@`), and must use HTTPS on default port `443`.
+/// - Hosts in [`photo_host_allowed`] are always permitted.
+/// - Redirects originating from official Zalo cookie hosts (`is_zalo_cookie_host`) may follow
+///   HTTPS redirects to public FQDNs on port `443`, while strictly blocking raw IP literals,
+///   `localhost`/`.localhost`, `.local`/`.internal`/`.home.arpa`, single-label hosts, and non-443 ports.
+/// - Third-party origins remain strictly bounded to [`photo_host_allowed`].
+pub(crate) fn media_redirect_allowed(initiating: &url::Url, target: &url::Url) -> bool {
+    if !target.username().is_empty() || target.password().is_some() {
+        return false;
+    }
+    if target.scheme() != "https" || !target.port().is_none_or(|p| p == 443) {
+        return false;
+    }
+    let Some(target_host) = target.host_str() else {
+        return false;
+    };
+    if photo_host_allowed(target_host) {
+        return true;
+    }
+    if initiating.host_str().is_some_and(is_zalo_cookie_host) {
+        let trimmed = target_host
+            .trim()
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .trim_end_matches('.');
+        if trimmed.parse::<IpAddr>().is_ok() {
+            return false;
+        }
+        return is_public_url_host_syntax(target);
+    }
+    false
+}
 
 /// Instance-owned lazy pool of reusable `reqwest::Client` instances (zero global statics).
 #[derive(Default)]
@@ -23,8 +58,8 @@ impl MediaHttpPool {
         Self::default()
     }
 
-    /// Reusable HTTPS-only media client whose redirect policy enforces `https://` + `photo_host_allowed`
-    /// across every hop (blocks HTTPS downgrade and SSRF redirect hops).
+    /// Reusable HTTPS-only media client with `Policy::none()` so callers validate every
+    /// redirect hop and re-evaluate per-hop `Cookie`/`Referer` scoping explicitly.
     pub(crate) fn media_download(&self) -> Result<reqwest::Client, String> {
         let mut slot = self
             .media_download
@@ -34,22 +69,12 @@ impl MediaHttpPool {
             return Ok(c.clone());
         }
         zalo_protocol::ensure_tls_provider();
-        let policy = reqwest::redirect::Policy::custom(|attempt| {
-            if attempt.previous().len() >= MAX_MEDIA_REDIRECTS {
-                return attempt.error("too many redirects");
-            }
-            let u = attempt.url();
-            if u.scheme() == "https" && u.host_str().is_some_and(photo_host_allowed) {
-                attempt.follow()
-            } else {
-                attempt.error("redirect target blocked by HTTPS / media host allowlist")
-            }
-        });
         let builder = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(20))
-            .pool_max_idle_per_host(2)
+            .pool_max_idle_per_host(16)
             .pool_idle_timeout(Duration::from_secs(30))
-            .redirect(policy);
+            .cookie_store(false)
+            .redirect(reqwest::redirect::Policy::none());
         let client = zalo_protocol::proxy::apply_proxy(builder)
             .map_err(|e| format!("failed to configure proxy on media download client: {e}"))?
             .build()
@@ -58,8 +83,8 @@ impl MediaHttpPool {
         Ok(client)
     }
 
-    /// Reusable HTTPS-only sticker CDN client with bounded connect/request timeouts so
-    /// unresponsive Zalo CDN edge IPs fail fast and can be retried cleanly.
+    /// Reusable HTTPS-only sticker CDN client with bounded connect/request timeouts and
+    /// `Policy::none()` so callers enforce bounded per-hop redirect validation.
     pub(crate) fn sticker_download(&self) -> Result<reqwest::Client, String> {
         let mut slot = self
             .sticker_download
@@ -69,23 +94,13 @@ impl MediaHttpPool {
             return Ok(c.clone());
         }
         zalo_protocol::ensure_tls_provider();
-        let policy = reqwest::redirect::Policy::custom(|attempt| {
-            if attempt.previous().len() >= MAX_MEDIA_REDIRECTS {
-                return attempt.error("too many redirects");
-            }
-            let u = attempt.url();
-            if u.scheme() == "https" && u.host_str().is_some_and(photo_host_allowed) {
-                attempt.follow()
-            } else {
-                attempt.error("sticker redirect target blocked by HTTPS / media host allowlist")
-            }
-        });
         let builder = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(6))
             .timeout(Duration::from_secs(12))
             .pool_max_idle_per_host(2)
             .pool_idle_timeout(Duration::from_secs(30))
-            .redirect(policy);
+            .cookie_store(false)
+            .redirect(reqwest::redirect::Policy::none());
         let client = zalo_protocol::proxy::apply_proxy(builder)
             .map_err(|e| format!("failed to configure proxy on sticker download client: {e}"))?
             .build()
@@ -157,6 +172,7 @@ impl MediaHttpPool {
             .timeout(Duration::from_secs(8))
             .pool_max_idle_per_host(2)
             .pool_idle_timeout(Duration::from_secs(30))
+            .cookie_store(false)
             .redirect(zalo_protocol::http::endpoints::zalo_https_redirect_policy());
         let client = zalo_protocol::proxy::apply_proxy(builder)
             .map_err(|e| format!("failed to configure proxy on zinstant client: {e}"))?

@@ -374,7 +374,21 @@ pub(crate) async fn session_loop(
                                 hb_interval = Duration::from_secs(secs);
                             }
                             last_hb_sent = Instant::now();
-                            open_queues(ctx, conn, &v, &mut nreq, &mut pending_queues).await;
+                            if let Err(e) = open_queues(
+                                ctx,
+                                conn,
+                                &v,
+                                &mut nreq,
+                                &mut pending_queues,
+                                is_reconnect,
+                            )
+                            .await
+                            {
+                                tracing::warn!(
+                                    "[live] failed to open queues on handshake: {e} -> reconnecting"
+                                );
+                                break Outcome::Closed { received };
+                            }
                             if ctx.current_live_generation() != generation
                                 || !ctx.check_session_guard(guard)
                             {
@@ -383,14 +397,6 @@ pub(crate) async fn session_loop(
                             if is_reconnect {
                                 ctx.emit(DomainEvent::WsReconnected);
                             }
-                        }
-                        if let Some((qcmd, qsub, qbody)) =
-                            next_queue_page(&mut pending_queues, &v, &mut nreq)
-                            && let Err(e) = conn.send_cmd(qcmd, qsub, &qbody).await
-                        {
-                            tracing::warn!(
-                                "[live] failed to pull next queue page cmd={qcmd} sub={qsub}: {e}"
-                            );
                         }
                         if ctx.current_live_generation() != generation
                             || !ctx.check_session_guard(guard)
@@ -401,6 +407,15 @@ pub(crate) async fn session_loop(
                         crate::sync::handle_ws_event(ctx, &v);
                         zalo_rtc::one_to_one::handle_ws_event(&host, &ctx.call, &v);
                         zalo_rtc::group::handle_ws_event(&*host, &ctx.group, &v);
+                        if let Some((qcmd, qsub, qbody)) =
+                            next_queue_page(&mut pending_queues, &v, &mut nreq)
+                            && let Err(e) = conn.send_cmd(qcmd, qsub, &qbody).await
+                        {
+                            tracing::warn!(
+                                "[live] failed to pull next queue page cmd={qcmd} sub={qsub}: {e} -> reconnecting"
+                            );
+                            break Outcome::Closed { received };
+                        }
                     }
                     Ok(WsPoll::Closed(info)) => {
                         let diag = match info {

@@ -24,7 +24,7 @@ body:
     id: version
     attributes:
       label: Zaly Version & Package Format
-      placeholder: "e.g., v0.1.0 (.AppImage / .deb / Setup.exe / .dmg)"
+      placeholder: "e.g., v0.2.0 (.AppImage / .deb / Setup.exe / .dmg)"
     validations:
       required: true
   - type: textarea

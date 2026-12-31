@@ -13,6 +13,15 @@ use crate::sqlite::repos::{
     thread_tombstone_key, valid_msg_id,
 };
 
+pub(crate) const ARCHIVE_PARTIAL_INDEX_DDL: &str =
+    "CREATE INDEX IF NOT EXISTS idx_messages_thread_archive_ts
+ON messages(thread_id, ts DESC, id DESC)
+WHERE msg_type IN (
+    'chat.photo','chat.doodle','chat.video.msg','chat.video',
+    'share.file','chat.file',
+    'chat.recommended','chat.list.action','chat.webcontent','chat.webcontent.v2'
+) AND COALESCE(trashed,0)=0 AND COALESCE(hidden,0)=0";
+
 pub(crate) const PARTIAL_INDEX_DDLS: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS idx_messages_hidden_ts ON messages(ts DESC) WHERE hidden = 1",
     "CREATE INDEX IF NOT EXISTS idx_messages_trashed_ts ON messages(ts DESC) WHERE trashed = 1",
@@ -21,6 +30,7 @@ pub(crate) const PARTIAL_INDEX_DDLS: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS idx_messages_at_mention_ts ON messages(ts DESC) WHERE instr(text, '@') > 0",
     "CREATE INDEX IF NOT EXISTS idx_messages_delete_notices ON messages(thread_id) WHERE msg_type = 'chat.delete'",
     "CREATE INDEX IF NOT EXISTS idx_messages_reminders_ts ON messages(ts DESC) WHERE msg_type IN ('chat.ecard', 'webchat')",
+    ARCHIVE_PARTIAL_INDEX_DDL,
 ];
 
 pub(crate) const FTS5_DROP_MAIN_TRIGGERS_DDL: &str = "
@@ -82,6 +92,32 @@ pub(crate) fn load_partial_idx_ready_from_conn(conn: &rusqlite::Connection) -> b
     )
     .map(|v| v == "1")
     .unwrap_or(false)
+}
+
+pub(crate) fn load_partial_idx_archive_ready_from_conn(conn: &rusqlite::Connection) -> bool {
+    conn.query_row(
+        "SELECT value FROM settings WHERE key = 'partial_idx_archive_v1'",
+        [],
+        |r| r.get::<_, String>(0),
+    )
+    .map(|v| v == "1")
+    .unwrap_or(false)
+}
+
+pub(crate) fn ensure_archive_partial_index_in_conn(conn: &rusqlite::Connection) -> bool {
+    if load_partial_idx_archive_ready_from_conn(conn) {
+        return true;
+    }
+    if conn.execute(ARCHIVE_PARTIAL_INDEX_DDL, []).is_ok() {
+        let _ = conn.execute(
+            "INSERT INTO settings (key, value) VALUES ('partial_idx_archive_v1', '1')
+             ON CONFLICT(key) DO UPDATE SET value = '1'",
+            [],
+        );
+        true
+    } else {
+        false
+    }
 }
 
 impl Db {
@@ -218,12 +254,20 @@ impl Db {
                              ON CONFLICT(key) DO UPDATE SET value = '1'",
                             [],
                         );
+                        let _ = conn.execute(
+                            "INSERT INTO settings (key, value) VALUES ('partial_idx_archive_v1', '1')
+                             ON CONFLICT(key) DO UPDATE SET value = '1'",
+                            [],
+                        );
                         db.partial_idx_ready.store(true, Ordering::Release);
                         eprintln!(
                             "[db] Partial indexes ready ({}ms)",
                             t_idx.elapsed().as_millis()
                         );
                     }
+                }
+                if let Ok(conn) = db.lock() {
+                    ensure_archive_partial_index_in_conn(&conn);
                 }
 
                 if db.fts_ready.load(Ordering::Acquire) {

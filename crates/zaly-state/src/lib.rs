@@ -20,6 +20,7 @@ pub mod event_pump;
 mod event_pump_calls;
 mod event_pump_messages;
 pub mod media_cache;
+mod media_cache_lanes;
 pub mod media_decode;
 mod media_decode_sticker;
 mod media_pools;
@@ -185,6 +186,7 @@ pub struct AppRegistry {
     pub(crate) ocr_unload_gen: Arc<AtomicU64>,
     pub(crate) account_hooks: Arc<Mutex<registry_accounts::AccountSwitchHooks>>,
     pub(crate) cached_accounts: Arc<Mutex<Vec<domain::auth::AccountProfileSummary>>>,
+    pub(crate) auto_download_sem: Arc<tokio::sync::Semaphore>,
 }
 
 impl Global for AppRegistry {}
@@ -668,6 +670,35 @@ impl AppRegistry {
     ) -> Option<Arc<media_cache::StickerFrames>> {
         cache.request_gif_hover_frames(Arc::clone(&self.engine), src, target_w, on_ready)
     }
+
+    pub fn request_cropped_image(
+        &self,
+        cache: &media_cache::MediaCache,
+        src: String,
+        target_w: u32,
+        target_h: u32,
+        rotate_deg: u32,
+        on_ready: impl FnOnce(String) + Send + 'static,
+    ) -> Option<Arc<RenderImage>> {
+        cache.request_cropped_image(
+            Arc::clone(&self.engine),
+            src,
+            target_w,
+            target_h,
+            rotate_deg,
+            on_ready,
+        )
+    }
+
+    pub fn request_mp4_poster(
+        &self,
+        cache: &media_cache::MediaCache,
+        local_path: String,
+        target_w: u32,
+        on_ready: impl FnOnce(String) + Send + 'static,
+    ) -> Option<Arc<RenderImage>> {
+        cache.request_mp4_poster(Arc::clone(&self.engine), local_path, target_w, on_ready)
+    }
 }
 
 /// Initialize the 10 scoped GPUI stores, GPU media cache, and global [`AppRegistry`].
@@ -743,6 +774,7 @@ pub fn init_app_registry(
         ocr_unload_gen: Arc::new(AtomicU64::new(0)),
         account_hooks: Arc::new(Mutex::new(registry_accounts::AccountSwitchHooks::default())),
         cached_accounts: Arc::new(Mutex::new(Vec::new())),
+        auto_download_sem: Arc::new(tokio::sync::Semaphore::new(2)),
     };
 
     if let Some(fam) = initial_font {

@@ -182,16 +182,23 @@ pub(crate) struct IncomingNotifyContext<'a> {
     pub is_group: bool,
     pub is_viewing: bool,
     pub app_locked: bool,
+    pub is_replay: bool,
     pub lang: zalo_domain::i18n::Lang,
 }
 
 pub(crate) fn build_incoming_notification_if_eligible(
     ctx: IncomingNotifyContext<'_>,
 ) -> Option<IncomingNotification> {
-    // Suppress stale historical messages replayed right after startup or already older than boot.
+    // Suppress offline queue replays and stale historical messages replayed around startup.
     let is_stale_startup_msg =
         ctx.boot_ms > 0 && ctx.msg_ts > 0 && ctx.msg_ts < ctx.boot_ms.saturating_sub(60_000);
-    if ctx.from_me || ctx.muted || ctx.hidden || is_stale_startup_msg || ctx.startup_grace_active {
+    if ctx.from_me
+        || ctx.muted
+        || ctx.hidden
+        || ctx.is_replay
+        || is_stale_startup_msg
+        || ctx.startup_grace_active
+    {
         return None;
     }
     let resolved_sender = if !ctx.sender.is_empty() {
@@ -238,6 +245,7 @@ pub(crate) fn handle_message_received(reg: &AppRegistry, ev: &DomainEvent, cx: &
         is_group,
         is_hidden,
         is_muted,
+        is_replay,
         ..
     } = ev
     else {
@@ -250,6 +258,7 @@ pub(crate) fn handle_message_received(reg: &AppRegistry, ev: &DomainEvent, cx: &
     let is_group = *is_group;
     let is_hidden = *is_hidden;
     let is_muted = *is_muted;
+    let is_replay = *is_replay;
     if !reg.logged_in(cx) {
         return;
     }
@@ -322,10 +331,21 @@ pub(crate) fn handle_message_received(reg: &AppRegistry, ev: &DomainEvent, cx: &
         is_group,
         is_viewing,
         app_locked,
+        is_replay,
         lang,
     }) {
         reg.platform.notify_incoming(notification);
     }
+
+    crate::actions::media::maybe_auto_download_incoming_message(
+        reg,
+        &thread_id,
+        &thread_name,
+        &msg,
+        from_me,
+        is_replay,
+        cx,
+    );
 }
 
 pub(crate) fn consume_pending_own_reaction(
@@ -662,6 +682,7 @@ mod tests {
             is_group: true,
             is_viewing: false,
             app_locked: false,
+            is_replay: false,
             lang: Lang::En,
         };
 
@@ -673,7 +694,14 @@ mod tests {
         assert_eq!(notif.text, "Ping!");
         assert!(notif.is_group);
 
-        // Suppressed when hidden or muted or from_me or during startup grace.
+        // Suppressed for offline queue replays (`is_replay: true`), hidden, muted, from_me, or startup grace.
+        assert!(
+            build_incoming_notification_if_eligible(IncomingNotifyContext {
+                is_replay: true,
+                ..base
+            })
+            .is_none()
+        );
         assert!(
             build_incoming_notification_if_eligible(IncomingNotifyContext {
                 hidden: true,

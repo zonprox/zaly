@@ -663,3 +663,319 @@ fn media_from_rows_with_ts_sanitizes_unsafe_file_and_link_urls() {
     assert!(archive.links[0].thumb.is_empty());
     assert_eq!(archive.links[1].url, "https://docs.example/page");
 }
+
+#[test]
+fn mdchat_me_and_ssrf_safe_media_redirect_policy() {
+    use super::http_pool::media_redirect_allowed;
+
+    for ok in ["mdchat.me", "cdn.mdchat.me", "video-1.mdchat.me"] {
+        assert!(is_zalo_cookie_host(ok), "{ok} should be cookie host");
+        assert!(photo_host_allowed(ok), "{ok} should be allowed photo host");
+    }
+    for bad in ["evilmdchat.me", "mdchat.me.evil.com"] {
+        assert!(!is_zalo_cookie_host(bad), "{bad} must be rejected");
+        assert!(!photo_host_allowed(bad), "{bad} must be rejected");
+    }
+
+    let zalo_init = url::Url::parse("https://v1.mdchat.me/video.mp4").unwrap();
+    for allowed in [
+        "https://f1.zdn.vn/video.mp4",
+        "https://cdn.partner-video.example/stream.mp4",
+        "https://edge.cdn.example.net:443/stream.mp4",
+    ] {
+        let tgt = url::Url::parse(allowed).unwrap();
+        assert!(media_redirect_allowed(&zalo_init, &tgt), "{allowed}");
+    }
+    for blocked in [
+        "http://cdn.partner-video.example/stream.mp4",
+        "https://cdn.partner-video.example:8443/stream.mp4",
+        "https://user:pass@cdn.partner-video.example/stream.mp4",
+        "https://user@f1.zdn.vn/stream.mp4",
+        "https://1.1.1.1/stream.mp4",
+        "https://127.0.0.1/stream.mp4",
+        "https://10.0.0.5/stream.mp4",
+        "https://[::1]/stream.mp4",
+        "https://[2606:4700::1]/stream.mp4",
+        "https://localhost/stream.mp4",
+        "https://sub.localhost/stream.mp4",
+        "https://nas.local/stream.mp4",
+        "https://db.internal/stream.mp4",
+        "https://gw.home.arpa/stream.mp4",
+        "https://intranet/stream.mp4",
+    ] {
+        let tgt = url::Url::parse(blocked).unwrap();
+        assert!(!media_redirect_allowed(&zalo_init, &tgt), "{blocked}");
+    }
+    assert!(
+        download_guard::normalize_and_validate_media_url("https://user:pass@f1.zdn.vn/a.jpg")
+            .is_err()
+    );
+
+    let giphy_init = url::Url::parse("https://media.giphy.com/a.gif").unwrap();
+    assert!(media_redirect_allowed(
+        &giphy_init,
+        &url::Url::parse("https://i.giphy.com/b.gif").unwrap()
+    ));
+    assert!(!media_redirect_allowed(
+        &giphy_init,
+        &url::Url::parse("https://cdn.partner-video.example/b.gif").unwrap()
+    ));
+}
+
+#[test]
+fn download_guard_rejects_json_and_text_error_payloads() {
+    use super::download_guard::validate_media_payload_not_html;
+
+    for ct in [
+        "text/plain",
+        "text/plain; charset=utf-8",
+        "text/html",
+        "application/json",
+        "application/problem+json",
+    ] {
+        assert!(
+            validate_media_payload_not_html(Some(ct), b"\xFF\xD8\xFF\xE0").is_err(),
+            "{ct}"
+        );
+    }
+    for body in [
+        br#"{"error":"expired"}"#.as_slice(),
+        b"\xEF\xBB\xBF  { \"status\": 404 }".as_slice(),
+        b"{                \"error\":\"late\"}".as_slice(),
+        br#"[{"code":410}]"#.as_slice(),
+        b"  <html><body>404</body></html>".as_slice(),
+    ] {
+        assert!(validate_media_payload_not_html(Some("application/octet-stream"), body).is_err());
+    }
+    assert!(
+        validate_media_payload_not_html(Some("image/jpeg"), b"\xFF\xD8\xFF\xE0\x00\x10JFIF")
+            .is_ok()
+    );
+}
+
+#[tokio::test]
+async fn stream_download_rejects_truncated_content_length_and_omits_zalo_headers_on_third_party() {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let captured_req = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let captured_srv = std::sync::Arc::clone(&captured_req);
+    let server = tokio::spawn(async move {
+        if let Ok((mut sock, _)) = listener.accept().await {
+            let mut req_buf = [0u8; 2048];
+            let n = sock.read(&mut req_buf).await.unwrap_or(0);
+            *captured_srv.lock().unwrap() =
+                String::from_utf8_lossy(&req_buf[..n]).to_ascii_lowercase();
+            let body = b"\x00\x00\x00\x18ftypmp42\x00\x00\x00\x00";
+            let hdr = "HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: 100\r\nConnection: close\r\n\r\n";
+            let _ = sock.write_all(hdr.as_bytes()).await;
+            let _ = sock.write_all(body).await;
+        }
+    });
+
+    let (ctx, dir) = test_ctx("truncated-cl");
+    let dest = dir.join("out.mp4");
+    let url = format!("http://{addr}/clip.mp4");
+    let err = download::save_original_to_dir(&ctx, &url, "clip.mp4", &dir)
+        .await
+        .expect_err("truncated response must fail");
+    assert!(err.contains("truncated"), "unexpected err: {err}");
+    assert!(!dest.exists());
+    let req_text = captured_req.lock().unwrap().clone();
+    assert!(!req_text.contains("cookie:"), "non-cookie host got Cookie");
+    assert!(
+        !req_text.contains("referer:"),
+        "non-cookie host got Zalo Referer"
+    );
+    let _ = server.await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+async fn read_http_req(sock: &mut tokio::net::TcpStream) -> String {
+    use tokio::io::AsyncReadExt as _;
+    let mut buf = [0u8; 2048];
+    let mut n = 0usize;
+    while n < buf.len() {
+        match sock.read(&mut buf[n..]).await {
+            Ok(0) | Err(_) => break,
+            Ok(k) => {
+                n += k;
+                if buf[..n].windows(4).any(|w| w == b"\r\n\r\n") {
+                    break;
+                }
+            }
+        }
+    }
+    String::from_utf8_lossy(&buf[..n]).to_string()
+}
+
+#[tokio::test]
+async fn photo_thumb_bytes_checked_and_probe_classify_expired_vs_transient() {
+    use tokio::io::AsyncWriteExt as _;
+    use zalo_domain::model::media::MediaFailureKind;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        for _ in 0..7 {
+            if let Ok((mut sock, _)) = listener.accept().await {
+                let req = read_http_req(&mut sock).await;
+                let resp = if req.contains("/404") {
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                } else if req.contains("/json200") {
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 18\r\nConnection: close\r\n\r\n{\"error\":\"gone!!\"}"
+                } else if req.contains("/503") {
+                    "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                } else if req.starts_with("HEAD /403ok") {
+                    "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                } else if req.starts_with("HEAD /405ok") {
+                    "HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                } else {
+                    "HTTP/1.1 206 Partial Content\r\nContent-Type: image/jpeg\r\nContent-Length: 1\r\nConnection: close\r\n\r\n0"
+                };
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.flush().await;
+                let _ = sock.shutdown().await;
+            }
+        }
+    });
+
+    let (ctx, dir) = test_ctx("probe-checked");
+    ctx.ctx.lock().unwrap().uid = Some("u100".into());
+    let svc = MediaService::new(&ctx);
+
+    for u in [
+        "data:image/png;base64,AAA",
+        "vietqr://000201010211",
+        "file:///tmp/demo.png",
+        &format!("http://{addr}/405ok"),
+        &format!("http://{addr}/403ok"),
+    ] {
+        assert!(svc.check_media_available(u).await.is_ok(), "{u}");
+    }
+    for (p, kind) in [
+        ("/404", MediaFailureKind::Expired),
+        ("/json200", MediaFailureKind::Expired),
+        ("/503", MediaFailureKind::Transient),
+    ] {
+        let got = svc
+            .photo_thumb_bytes_checked(&format!("http://{addr}{p}"), 240)
+            .await
+            .unwrap_err();
+        assert_eq!(got, kind, "{p}");
+    }
+
+    let _ = server.await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn redirect_loop_strips_zalo_headers_read_bounded_truncation_and_export_cap() {
+    use tokio::io::AsyncWriteExt as _;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let hop2_req = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let hop2_srv = std::sync::Arc::clone(&hop2_req);
+    let server = tokio::spawn(async move {
+        for _ in 0..4 {
+            if let Ok((mut sock, _)) = listener.accept().await {
+                let req = read_http_req(&mut sock).await;
+                let low = req.to_ascii_lowercase();
+                if low.contains(" /redir") {
+                    let hdr = format!(
+                        "HTTP/1.1 302 Found\r\nLocation: http://{addr}/target\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    );
+                    let _ = sock.write_all(hdr.as_bytes()).await;
+                } else if low.contains(" /target") {
+                    *hop2_srv.lock().unwrap() = low;
+                    let _ = sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 4\r\nConnection: close\r\n\r\nPING").await;
+                } else if low.contains(" /trunc") {
+                    let _ = sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: 50\r\nConnection: close\r\n\r\nSHORT").await;
+                } else {
+                    let payload = vec![b'A'; 512];
+                    let hdr = b"HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: 512\r\nConnection: close\r\n\r\n";
+                    let _ = sock.write_all(hdr).await;
+                    let _ = sock.write_all(&payload).await;
+                }
+                let _ = sock.flush().await;
+                let _ = sock.shutdown().await;
+            }
+        }
+    });
+
+    let (ctx, dir) = test_ctx("redir-cap");
+    let client = ctx.http_pool.media_download().unwrap();
+    let redir_url = url::Url::parse(&format!("http://{addr}/redir")).unwrap();
+    let resp = download_guard::send_media_with_redirects(
+        &ctx,
+        &client,
+        reqwest::Method::GET,
+        &redir_url,
+        false,
+        true,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        download_guard::read_bounded_response(resp, 1024)
+            .await
+            .unwrap(),
+        b"PING"
+    );
+    let h2 = hop2_req.lock().unwrap().clone();
+    assert!(!h2.contains("referer:") && !h2.contains("cookie:"));
+
+    let trunc_url = url::Url::parse(&format!("http://{addr}/trunc")).unwrap();
+    let trunc_resp = download_guard::send_media_with_redirects(
+        &ctx,
+        &client,
+        reqwest::Method::GET,
+        &trunc_url,
+        false,
+        false,
+        None,
+    )
+    .await
+    .unwrap();
+    let trunc_err = download_guard::read_bounded_response(trunc_resp, 1024)
+        .await
+        .unwrap_err();
+    assert!(trunc_err.contains("truncated"), "{trunc_err}");
+
+    let svc = MediaService::new(&ctx);
+    let dest = dir.join("capped.bin");
+    let cap_err = svc
+        .export_media_to_path_bounded(&format!("http://{addr}/big"), &dest, 256)
+        .await
+        .unwrap_err();
+    assert!(cap_err.contains("exceeds maximum size"), "{cap_err}");
+    assert!(!dest.exists());
+
+    let _ = server.await;
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn thread_media_merges_plain_text_links_from_db() {
+    let (ctx, dir) = test_ctx("plain-links");
+    ctx.db.cache_message(&CacheMessage {
+        thread_id: "t_links",
+        direction: "them",
+        sender: "An",
+        sender_uid: "",
+        text: "See https://docs.zaly.test/guide for details",
+        ts: 2_000,
+        msg_id: Some("m_txt"),
+        cli_msg_id: Some("c_txt"),
+        msg_type: "webchat",
+        content: "",
+    });
+    let svc = MediaService::new(&ctx);
+    let archive = svc.thread_media("t_links").await.expect("thread_media");
+    assert_eq!(archive.links.len(), 1);
+    assert_eq!(archive.links[0].url, "https://docs.zaly.test/guide");
+    let _ = std::fs::remove_dir_all(&dir);
+}

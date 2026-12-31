@@ -1,7 +1,10 @@
 //! File attachment bubble (`share.file` / `chat.file`) with local disk detection and actions.
 
 use gpui::prelude::*;
-use gpui::{AnyElement, App, ElementId, FontWeight, MouseButton, SharedString, div, px};
+use gpui::{
+    AnyElement, App, ElementId, FontWeight, ImageSource, MouseButton, ObjectFit, SharedString, div,
+    img, px, relative,
+};
 use gpui_component::tooltip::Tooltip;
 use zalo_domain::i18n::{Lang, t};
 use zalo_domain::model as domain;
@@ -10,9 +13,11 @@ use zaly_state::{AppRegistry, actions, runtime};
 use crate::design::format::{fmt_size, format_middle_truncated_filename};
 use crate::design::icons::{IconKind, icon};
 use crate::design::json_light::JsonVal;
-use crate::design::media_bridge::{AsyncImgProps, render_async_img};
+use crate::design::media_bridge::{
+    AsyncImgProps, render_async_img, request_image, request_mp4_poster,
+};
 use crate::design::theme::Palette;
-use crate::design::tokens::{Radius, file_ext_badge_color};
+use crate::design::tokens::{Radius, TypeScale, file_ext_badge_color};
 
 fn fdata_val_is_nontrivial(val: &JsonVal) -> bool {
     match val {
@@ -127,6 +132,23 @@ fn file_ext_label(title: &str, url: &str) -> String {
         .unwrap_or_else(|| "FILE".to_string())
 }
 
+pub(crate) fn is_mp4_attachment(title: &str, url: &str) -> bool {
+    file_ext_label(title, url).eq_ignore_ascii_case("MP4")
+}
+
+pub(crate) fn format_download_progress(downloaded: u64, total: Option<u64>, lang: Lang) -> String {
+    let dl_mb = (downloaded as f64) / (1024.0 * 1024.0);
+    if let Some(tot) = total.filter(|&t| t > 0) {
+        let tot_mb = (tot as f64) / (1024.0 * 1024.0);
+        let pct = ((downloaded.saturating_mul(100)) / tot).min(100);
+        format!("{dl_mb:.1} / {tot_mb:.1} MB · {pct}%")
+    } else if downloaded > 0 {
+        format!("{dl_mb:.1} MB…")
+    } else {
+        t(lang, "Đang tải về máy…", "Downloading…").to_string()
+    }
+}
+
 fn ensure_local_file_lookup(title: &str, url: &str, cx: &mut App) {
     if url.trim().is_empty() {
         return;
@@ -169,7 +191,7 @@ pub(super) fn render_file_bubble(
     let size = fmt_size(att.size);
     let savable = !url.is_empty();
 
-    let (local_path, is_downloading, active_tid) = {
+    let (local_path, is_downloading, download_progress, active_tid) = {
         let reg = AppRegistry::get(cx);
         let c = reg.chat.read(cx);
         let lp = c
@@ -179,8 +201,13 @@ pub(super) fn render_file_bubble(
             .filter(|p| !p.is_empty() && runtime::is_openable_local(p))
             .unwrap_or_default();
         let dl = !url.is_empty() && c.downloading_files.contains(&url);
+        let prog = if dl {
+            c.file_download_progress.get(&url).copied()
+        } else {
+            None
+        };
         let tid = reg.conversation.read(cx).active.clone().unwrap_or_default();
-        (lp, dl, tid)
+        (lp, dl, prog, tid)
     };
     if local_path.is_empty() {
         ensure_local_file_lookup(&att.title, &url, cx);
@@ -188,7 +215,11 @@ pub(super) fn render_file_bubble(
 
     let has_local = !local_path.is_empty();
     let status_text = if is_downloading {
-        t(lang, "Đang tải về máy…", "Downloading…").to_string()
+        if let Some((downloaded, total)) = download_progress {
+            format_download_progress(downloaded, total, lang)
+        } else {
+            t(lang, "Đang tải về máy…", "Downloading…").to_string()
+        }
     } else if has_local {
         if size.is_empty() {
             t(
@@ -228,15 +259,132 @@ pub(super) fn render_file_bubble(
         size
     };
 
+    let card_w = 304.0f32.min(inner_text_max_w).max(180.0);
     let mut wrap = div()
-        .w(px(304.0f32.min(inner_text_max_w)))
+        .w(px(card_w))
         .max_w_full()
         .flex()
         .flex_col()
         .gap(px(6.0));
 
     let thumb_trim = att.thumb.trim();
-    if !thumb_trim.is_empty() && (thumb_trim.starts_with("https://") || (msg.mine && msg.pending)) {
+    let allow_remote_thumb =
+        !thumb_trim.is_empty() && (thumb_trim.starts_with("https://") || (msg.mine && msg.pending));
+    let is_mp4 = is_mp4_attachment(&att.title, &url);
+
+    if is_mp4 {
+        let poster_h = (card_w * 9.0 / 16.0).round();
+        let poster_img = if has_local {
+            request_mp4_poster(&local_path, 480, cx).or_else(|| {
+                allow_remote_thumb
+                    .then(|| request_image(thumb_trim, 480, 0, cx))
+                    .flatten()
+            })
+        } else if allow_remote_thumb {
+            request_image(thumb_trim, 480, 0, cx)
+        } else {
+            None
+        };
+        let url_lb = url.clone();
+        let thumb_lb = thumb_trim.to_string();
+        let tid_lb = active_tid.clone();
+        let msg_id_lb = msg.id.clone();
+        let cli_id_lb = msg.cli_id.clone();
+        let lp_lb = local_path.clone();
+
+        let poster_body: AnyElement = if let Some(arc_img) = poster_img {
+            img(ImageSource::Render(arc_img))
+                .w(px(card_w))
+                .h(px(poster_h))
+                .object_fit(ObjectFit::Cover)
+                .into_any_element()
+        } else {
+            div()
+                .w(px(card_w))
+                .h(px(poster_h))
+                .bg(pal.stage_bg)
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(icon(IconKind::Video, 28.0, pal.stage_muted))
+                .into_any_element()
+        };
+
+        wrap = wrap.child(
+            div()
+                .id(ElementId::Name(SharedString::from(format!("fmp4-{idx}"))))
+                .relative()
+                .w(px(card_w))
+                .h(px(poster_h))
+                .rounded(px(Radius::LG))
+                .overflow_hidden()
+                .border_1()
+                .border_color(pal.border_strong)
+                .when(url.starts_with("https://") || has_local || savable, |d| {
+                    d.cursor_pointer()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            if url_lb.starts_with("https://") {
+                                actions::media::open_media_lightbox(
+                                    url_lb.clone(),
+                                    thumb_lb.clone(),
+                                    true,
+                                    tid_lb.clone(),
+                                    msg_id_lb.clone(),
+                                    cli_id_lb.clone(),
+                                    cx,
+                                );
+                            } else if !lp_lb.is_empty() {
+                                runtime::open_local(&lp_lb);
+                            } else if !is_downloading {
+                                actions::media::open_or_download_file(idx, false, cx);
+                            }
+                        })
+                })
+                .child(poster_body)
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        .bg(pal.black_alpha(0.24))
+                        .hover(move |s| s.bg(pal.black_alpha(0.38)))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            div()
+                                .size(px(42.0))
+                                .rounded_full()
+                                .bg(pal.media_badge_bg())
+                                .border_1()
+                                .border_color(pal.white_alpha(0.38))
+                                .shadow_md()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(icon(IconKind::Play, 18.0, pal.white())),
+                        ),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top(px(8.0))
+                        .left(px(8.0))
+                        .px(px(6.0))
+                        .py(px(2.0))
+                        .rounded(px(Radius::MENU_ITEM))
+                        .bg(pal.media_badge_bg())
+                        .text_size(pal.fs(TypeScale::CAPTION))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(pal.white())
+                        .child("MP4"),
+                ),
+        );
+    } else if allow_remote_thumb {
         let thumb_u = thumb_trim.to_string();
         let tid_lb = active_tid.clone();
         let msg_id_lb = msg.id.clone();
@@ -374,7 +522,32 @@ pub(super) fn render_file_bubble(
                         })
                         .truncate()
                         .child(status_text),
-                ),
+                )
+                .when(is_downloading, |col| {
+                    if let Some((downloaded, Some(total))) = download_progress
+                        && total > 0
+                    {
+                        let frac = (downloaded as f32 / total as f32).clamp(0.0, 1.0);
+                        col.child(
+                            div()
+                                .mt(px(3.0))
+                                .w_full()
+                                .h(px(3.0))
+                                .rounded_full()
+                                .bg(pal.surface3)
+                                .overflow_hidden()
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .w(relative(frac))
+                                        .rounded_full()
+                                        .bg(pal.accent),
+                                ),
+                        )
+                    } else {
+                        col
+                    }
+                }),
         );
 
     let mut acts = div().flex().items_center().gap(px(4.0)).flex_shrink_0();
@@ -672,8 +845,27 @@ fn render_folder_bubble(props: FolderBubbleProps<'_>, cx: &mut App) -> AnyElemen
 
 #[cfg(test)]
 mod tests {
-    use super::{detect_folder_file_count, file_ext_label};
+    use super::{
+        detect_folder_file_count, file_ext_label, format_download_progress, is_mp4_attachment,
+    };
+    use zalo_domain::i18n::Lang;
     use zalo_domain::model as domain;
+
+    #[test]
+    fn mp4_detection_and_download_progress_formatting() {
+        assert!(is_mp4_attachment("clip.mp4", "https://cdn.zdn.vn/x"));
+        assert!(is_mp4_attachment(
+            "Video",
+            "https://cdn.zdn.vn/clip.MP4?dl=1"
+        ));
+        assert!(!is_mp4_attachment("doc.pdf", "https://cdn.zdn.vn/doc.pdf"));
+
+        let known = format_download_progress(5 * 1024 * 1024, Some(10 * 1024 * 1024), Lang::En);
+        assert_eq!(known, "5.0 / 10.0 MB · 50%");
+
+        let unknown = format_download_progress(2 * 1024 * 1024, None, Lang::Vi);
+        assert_eq!(unknown, "2.0 MB…");
+    }
 
     #[test]
     fn file_ext_label_ignores_numeric_date_suffix_and_falls_back_to_url_ext() {

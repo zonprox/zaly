@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use gpui::{App, AsyncApp};
 use zalo_domain::i18n::t;
+use zalo_domain::model::media::MediaFailureKind;
 use zalo_domain::model::{OcrLanguagePack, OcrPackStatus, OcrResult};
 
 use crate::AppRegistry;
@@ -256,11 +257,50 @@ pub fn run_ocr_for_monitor_crop(
     .detach();
 }
 
+/// Returns `Some(kind)` when `MediaCache` indicates HD original fetch failed (preview-only fallback).
+pub fn is_hd_ocr_blocked(
+    cache: &crate::media_cache::MediaCache,
+    url: &str,
+    rot: u32,
+) -> Option<MediaFailureKind> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() || cache.get_cached(trimmed, 0, rot).is_some() {
+        return None;
+    }
+    cache.failure_kind_of(trimmed, 0, rot).or_else(|| {
+        if rot % 360 != 0 && cache.get_cached(trimmed, 0, 0).is_none() {
+            cache.failure_kind_of(trimmed, 0, 0)
+        } else {
+            None
+        }
+    })
+}
+
 /// Run local OCR on an image URL (from Lightbox, Media Viewer, or message context menu) and
 /// populate the in-app selectable OCR overlay in `SettingsStore`.
 pub fn run_ocr_for_url(url: String, cx: &mut App) {
     let reg = AppRegistry::cloned(cx);
     if url.trim().is_empty() || !reg.settings.read(cx).shell_settings.ocr_enabled {
+        return;
+    }
+    let rot = reg.overlay.read(cx).media_rot_of(&url);
+    if let Some(mc) = cx.try_global::<crate::media_cache::MediaCache>()
+        && let Some(kind) = is_hd_ocr_blocked(mc, &url, rot)
+    {
+        let lang = reg.lang(cx);
+        let msg = match kind {
+            MediaFailureKind::Expired => t(
+                lang,
+                "Không thể nhận dạng chữ: ảnh gốc đã hết hạn (chỉ xem trước)",
+                "Cannot run OCR: original photo expired (preview only)",
+            ),
+            MediaFailureKind::Transient => t(
+                lang,
+                "Không thể nhận dạng chữ: chưa tải được bản gốc HD",
+                "Cannot run OCR: HD original unavailable (preview only)",
+            ),
+        };
+        reg.show_toast(msg, true, cx);
         return;
     }
     reg.cancel_scheduled_ocr_unload();

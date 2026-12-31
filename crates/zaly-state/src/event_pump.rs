@@ -10,7 +10,7 @@ use zalo_domain::model as domain;
 use zalo_domain::model::auth::QrPhase;
 use zalo_domain::model::call::VirtualBgMode;
 use zalo_domain::model::settings::ShellSettingsPatch;
-use zalo_domain::ports::platform::{MemoryTrimPort as _, SoundPort};
+use zalo_domain::ports::platform::{MemoryTrimPort as _, NotificationPort as _, SoundPort};
 
 use crate::AppRegistry;
 use crate::actions::auth::{load_me, reset_session, start_qr};
@@ -283,6 +283,7 @@ fn dispatch_domain_event(reg: &AppRegistry, ev: DomainEvent, cx: &mut App) {
             if changed {
                 reg.sync_unread_badge(cx);
             }
+            reg.platform.dismiss_read_threads(&[thread_id]);
         }
         DomainEvent::Typing { thread_id, stopped } => {
             if reg.conversation.read(cx).active.as_deref() == Some(thread_id.as_str()) {

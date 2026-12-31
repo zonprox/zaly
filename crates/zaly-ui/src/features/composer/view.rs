@@ -60,7 +60,7 @@ pub struct ComposerView {
     pub(super) mention_dismissed_at: Option<usize>,
     last_typing_ping: Option<Instant>,
     last_input_change_at: Option<Instant>,
-    has_editor_decorations: bool,
+    pub(super) has_editor_decorations: bool,
     last_send_on_enter: bool,
     last_placeholder_key: (bool, bool, bool),
     pub(super) suppress_change: bool,

@@ -7,6 +7,7 @@
 
 #![allow(unsafe_code)]
 
+use std::collections::{HashMap, VecDeque};
 use std::ptr;
 use std::sync::{Mutex, Once, OnceLock};
 
@@ -40,9 +41,80 @@ const ACTION_OPT_FOREGROUND: usize = 4;
 /// `UNNotificationActionOptionDestructive (2)`.
 const ACTION_OPT_DESTRUCTIVE: usize = 2;
 
+const MAX_TRACKED_NOTIF_THREADS: usize = 256;
+const MAX_TRACKED_IDS_PER_THREAD: usize = 32;
+
 static ACTION_SINK: OnceLock<Mutex<Option<NotificationEventSink>>> = OnceLock::new();
 static DELEGATE_INSTALLED: Once = Once::new();
 static DELEGATE_HOLDER: OnceLock<usize> = OnceLock::new();
+static TRACKED_NOTIFS: OnceLock<Mutex<TrackedNotifIds>> = OnceLock::new();
+
+#[derive(Default)]
+struct TrackedNotifIds {
+    by_thread: HashMap<String, VecDeque<String>>,
+    thread_order: VecDeque<String>,
+}
+
+impl TrackedNotifIds {
+    fn record(&mut self, thread_id: &str, notif_id: &str) {
+        let tid = thread_id.trim();
+        let nid = notif_id.trim();
+        if tid.is_empty() || nid.is_empty() {
+            return;
+        }
+        if !self.by_thread.contains_key(tid) {
+            while self.thread_order.len() >= MAX_TRACKED_NOTIF_THREADS {
+                let Some(oldest) = self.thread_order.pop_front() else {
+                    break;
+                };
+                self.by_thread.remove(&oldest);
+            }
+            self.thread_order.push_back(tid.to_string());
+        }
+        let ids = self.by_thread.entry(tid.to_string()).or_default();
+        if !ids.iter().any(|existing| existing == nid) {
+            while ids.len() >= MAX_TRACKED_IDS_PER_THREAD {
+                ids.pop_front();
+            }
+            ids.push_back(nid.to_string());
+        }
+    }
+
+    fn take_threads(&mut self, thread_ids: &[String]) -> Vec<String> {
+        let mut drained = Vec::new();
+        for tid in thread_ids {
+            let trimmed = tid.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Some(ids) = self.by_thread.remove(trimmed) {
+                drained.extend(ids);
+            }
+        }
+        if !drained.is_empty() {
+            self.thread_order
+                .retain(|tid| self.by_thread.contains_key(tid));
+        }
+        drained
+    }
+}
+
+fn tracked_notifs_slot() -> &'static Mutex<TrackedNotifIds> {
+    TRACKED_NOTIFS.get_or_init(|| Mutex::new(TrackedNotifIds::default()))
+}
+
+fn track_notification_id(thread_id: &str, notif_id: &str) {
+    if let Ok(mut guard) = tracked_notifs_slot().lock() {
+        guard.record(thread_id, notif_id);
+    }
+}
+
+fn take_notification_ids_for_threads(thread_ids: &[String]) -> Vec<String> {
+    tracked_notifs_slot()
+        .lock()
+        .map(|mut guard| guard.take_threads(thread_ids))
+        .unwrap_or_default()
+}
 
 fn sink_slot() -> &'static Mutex<Option<NotificationEventSink>> {
     ACTION_SINK.get_or_init(|| Mutex::new(None))
@@ -403,6 +475,7 @@ pub fn show(req: &NotificationRequest, lang: Lang, on_action: NotificationEventS
     autoreleasepool(|_| {
         if let Some(center) = ensure_un_center(lang) {
             let id = format!("zaly-msg-{}", req.dbus_id);
+            track_notification_id(&req.thread_id, &id);
             schedule_un_request(
                 center,
                 UnRequest {
@@ -486,4 +559,81 @@ pub fn close_incoming_call() {
             }
         }
     });
+}
+
+pub fn dismiss_read_threads(thread_ids: &[String]) {
+    if thread_ids.is_empty() {
+        return;
+    }
+    let ids = take_notification_ids_for_threads(thread_ids);
+    if ids.is_empty() {
+        return;
+    }
+    autoreleasepool(|_| {
+        if !has_app_bundle_identifier() {
+            return;
+        }
+        let Some(center_cls) = AnyClass::get(c"UNUserNotificationCenter") else {
+            return;
+        };
+        let Some(arr_cls) = AnyClass::get(c"NSArray") else {
+            return;
+        };
+        let ns_ids: Vec<Retained<NSString>> = ids.iter().map(|s| NSString::from_str(s)).collect();
+        let id_ptrs: Vec<*const AnyObject> = ns_ids
+            .iter()
+            .map(|s| (&**s as *const NSString).cast())
+            .collect();
+        // SAFETY: `id_ptrs` points to live `NSString` instances retained in `ns_ids` for the
+        // duration of the `msg_send!` calls inside the active `autoreleasepool`.
+        unsafe {
+            let center: *mut AnyObject = msg_send![center_cls, currentNotificationCenter];
+            if center.is_null() {
+                return;
+            }
+            let arr: *mut AnyObject = msg_send![
+                arr_cls,
+                arrayWithObjects: id_ptrs.as_ptr(),
+                count: id_ptrs.len()
+            ];
+            if !arr.is_null() {
+                let _: () =
+                    msg_send![center, removePendingNotificationRequestsWithIdentifiers: arr];
+                let _: () = msg_send![center, removeDeliveredNotificationsWithIdentifiers: arr];
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tracked_notifs_enforce_per_thread_and_thread_capacity_with_fifo_eviction() {
+        let mut tracker = TrackedNotifIds::default();
+        for i in 0..=MAX_TRACKED_IDS_PER_THREAD {
+            tracker.record("t0", &format!("id-{i}"));
+        }
+        assert_eq!(
+            tracker.by_thread.get("t0").unwrap().len(),
+            MAX_TRACKED_IDS_PER_THREAD
+        );
+        assert_eq!(
+            tracker.by_thread.get("t0").unwrap().front().unwrap(),
+            "id-1"
+        );
+
+        for t in 1..=MAX_TRACKED_NOTIF_THREADS {
+            tracker.record(&format!("t{t}"), &format!("msg-{t}"));
+        }
+        assert_eq!(tracker.by_thread.len(), MAX_TRACKED_NOTIF_THREADS);
+        assert!(!tracker.by_thread.contains_key("t0"));
+
+        let drained = tracker.take_threads(&["t1".into(), "t2".into()]);
+        assert_eq!(drained, vec!["msg-1".to_string(), "msg-2".to_string()]);
+        assert!(!tracker.by_thread.contains_key("t1"));
+        assert!(!tracker.by_thread.contains_key("t2"));
+        assert_eq!(tracker.thread_order.len(), MAX_TRACKED_NOTIF_THREADS - 2);
+    }
 }

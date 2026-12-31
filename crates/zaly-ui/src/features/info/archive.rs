@@ -19,7 +19,7 @@ use crate::design::primitives::privacy::{
     AntiPeekFlags, mask_content_area, mask_content_area_full, masked_media_placeholder,
 };
 use crate::design::theme::Palette;
-use crate::design::tokens::{Layout, Radius};
+use crate::design::tokens::Radius;
 
 use super::panel::InfoPanelView;
 use super::{extract_links, is_user_shared_link, is_video_media, photo_hint};
@@ -29,6 +29,29 @@ pub(super) struct ArchiveViewData<'a> {
     pub all_links: &'a [domain::MediaLink],
     pub saved_files: &'a HashMap<String, String>,
     pub downloading: &'a HashSet<String>,
+    pub is_overlay: bool,
+    pub live_vw: f32,
+    pub sidebar_collapsed: bool,
+}
+
+pub(crate) fn adaptive_media_grid_cols(avail_w: f32) -> usize {
+    if !avail_w.is_finite() || avail_w <= 320.0 {
+        3
+    } else if avail_w <= 430.0 {
+        4
+    } else if avail_w <= 530.0 {
+        5
+    } else {
+        6
+    }
+}
+
+pub(crate) fn adaptive_media_thumb_bucket(cell_size: f32) -> u32 {
+    if !cell_size.is_finite() || cell_size <= 120.0 {
+        240
+    } else {
+        320
+    }
 }
 
 fn ext_badge_color(ext: &str, pal: Palette) -> Hsla {
@@ -93,13 +116,20 @@ fn open_or_download_archive_file(url: String, hint: String, local_path: String, 
 }
 
 impl InfoPanelView {
-    pub(super) fn render_photo_grid_3col(
+    pub(super) fn render_adaptive_photo_grid(
         &self,
         photos: &[domain::MediaPhoto],
         limit: usize,
+        avail_w: f32,
         pal: Palette,
         cx: &mut App,
     ) -> AnyElement {
+        const GAP: f32 = 5.0;
+        let cols = adaptive_media_grid_cols(avail_w);
+        let cell_size = ((avail_w - GAP * (cols - 1) as f32) / cols as f32)
+            .floor()
+            .max(56.0);
+        let thumb_bucket = adaptive_media_thumb_bucket(cell_size);
         let flags = AntiPeekFlags::from_app(cx);
         let active_tid = AppRegistry::get(cx)
             .conversation
@@ -108,11 +138,11 @@ impl InfoPanelView {
             .clone()
             .unwrap_or_default();
         let slice = &photos[..photos.len().min(limit)];
-        let mut col = div().flex().flex_col().gap(px(5.0));
-        for (row_i, chunk) in slice.chunks(3).enumerate() {
-            let mut row = div().flex().items_center().gap(px(5.0));
+        let mut col = div().flex().flex_col().gap(px(GAP));
+        for (row_i, chunk) in slice.chunks(cols).enumerate() {
+            let mut row = div().flex().items_center().gap(px(GAP));
             for (ci, p) in chunk.iter().enumerate() {
-                let idx = row_i * 3 + ci;
+                let idx = row_i * cols + ci;
                 let hint = photo_hint(&p.kind);
                 let ms = media_src(hint, &p.thumb, &p.url, &p.href);
                 let preview = if ms.preview.is_empty() {
@@ -128,11 +158,11 @@ impl InfoPanelView {
                 let mut thumb_inner = div().relative().size_full().child(render_async_img(
                     AsyncImgProps {
                         src: &preview,
-                        width_hint: 240,
+                        width_hint: thumb_bucket,
                         rot: 0,
-                        w: 86.0,
-                        h: 86.0,
-                        radius: 8.0,
+                        w: cell_size,
+                        h: cell_size,
+                        radius: Radius::SM,
                         pal,
                     },
                     cx,
@@ -182,13 +212,13 @@ impl InfoPanelView {
                     flags.hide_info,
                     "prv-info-body",
                     0.0,
-                    Some(masked_media_placeholder(pal, 8.0, 18.0)),
+                    Some(masked_media_placeholder(pal, Radius::SM, 18.0)),
                 );
                 let cell = div()
                     .id(SharedString::from(format!("info-ph-{idx}")))
                     .relative()
-                    .w(px(86.0))
-                    .h(px(86.0))
+                    .w(px(cell_size))
+                    .h(px(cell_size))
                     .rounded(px(Radius::SM))
                     .overflow_hidden()
                     .bg(pal.surface2)
@@ -505,6 +535,7 @@ impl InfoPanelView {
     pub(super) fn render_archive_view(
         &mut self,
         atab: usize,
+        info_w: f32,
         data: ArchiveViewData<'_>,
         lang: Lang,
         pal: Palette,
@@ -515,6 +546,9 @@ impl InfoPanelView {
             all_links,
             saved_files,
             downloading,
+            is_overlay,
+            live_vw,
+            sidebar_collapsed,
         } = data;
         let q = self
             .archive_search_input
@@ -647,7 +681,14 @@ impl InfoPanelView {
                             "No photos/videos yet",
                         )));
                 } else {
-                    body = body.child(self.render_photo_grid_3col(&media.photos, 120, pal, cx));
+                    let avail_w = (info_w - 28.0).max(200.0);
+                    body = body.child(self.render_adaptive_photo_grid(
+                        &media.photos,
+                        120,
+                        avail_w,
+                        pal,
+                        cx,
+                    ));
                 }
             }
             1 => {
@@ -702,20 +743,44 @@ impl InfoPanelView {
             }
         }
 
-        div()
-            .w(px(Layout::INSPECTOR_W))
-            .h_full()
-            .flex_shrink_0()
-            .rounded(px(Radius::PANEL))
-            .bg(pal.bg2)
-            .border_1()
-            .border_color(pal.border)
-            .overflow_hidden()
-            .flex()
-            .flex_col()
+        let panel = div()
+            .id("info-panel")
             .child(header)
             .child(tabs_row)
-            .child(body)
-            .into_any_element()
+            .child(body);
+        self.finalize_panel_container(
+            panel,
+            info_w,
+            is_overlay,
+            live_vw,
+            sidebar_collapsed,
+            pal,
+            cx,
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{adaptive_media_grid_cols, adaptive_media_thumb_bucket};
+
+    #[test]
+    fn adaptive_media_grid_cols_maps_breakpoints_three_to_six() {
+        assert_eq!(adaptive_media_grid_cols(230.0), 3);
+        assert_eq!(adaptive_media_grid_cols(320.0), 3);
+        assert_eq!(adaptive_media_grid_cols(321.0), 4);
+        assert_eq!(adaptive_media_grid_cols(430.0), 4);
+        assert_eq!(adaptive_media_grid_cols(431.0), 5);
+        assert_eq!(adaptive_media_grid_cols(530.0), 5);
+        assert_eq!(adaptive_media_grid_cols(531.0), 6);
+        assert_eq!(adaptive_media_grid_cols(612.0), 6);
+    }
+
+    #[test]
+    fn adaptive_media_thumb_bucket_uses_fixed_fetch_tiers() {
+        assert_eq!(adaptive_media_thumb_bucket(76.0), 240);
+        assert_eq!(adaptive_media_thumb_bucket(120.0), 240);
+        assert_eq!(adaptive_media_thumb_bucket(120.5), 320);
+        assert_eq!(adaptive_media_thumb_bucket(150.0), 320);
     }
 }

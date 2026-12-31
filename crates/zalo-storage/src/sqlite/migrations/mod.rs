@@ -8,8 +8,9 @@ use crate::sqlite::repos::{record_deleted_tombstones_in_conn, update_message_rea
 pub(crate) use optimize::{
     FTS5_CREATE_BG_TRIGGERS_DDL, FTS5_CREATE_MAIN_TRIGGERS_DDL, FTS5_DROP_BG_TRIGGERS_DDL,
     FTS5_DROP_MAIN_TRIGGERS_DDL, PARTIAL_INDEX_DDLS, cleanup_duplicate_messages,
-    cleanup_recalled_notices, load_fts_ready_from_conn, load_partial_idx_ready_from_conn,
-    prune_empty_synced_conversations_in_conn, repair_synced_message_labels_in_conn,
+    cleanup_recalled_notices, ensure_archive_partial_index_in_conn, load_fts_ready_from_conn,
+    load_partial_idx_ready_from_conn, prune_empty_synced_conversations_in_conn,
+    repair_synced_message_labels_in_conn,
 };
 
 const V001_SCHEMA_SQL: &str = include_str!("v001_schema.sql");
@@ -229,6 +230,7 @@ pub(crate) fn init_schema(conn: &rusqlite::Connection) -> Result<(), String> {
         "CREATE INDEX IF NOT EXISTS idx_messages_reminders_ts ON messages(ts DESC) WHERE msg_type IN ('chat.ecard', 'webchat')",
         [],
     );
+    ensure_archive_partial_index_in_conn(conn);
 
     // One-time backfill of `sender_uid` from `sender` for rows storing a numeric UID or 32-char globalId.
     let sender_uid_done = conn
@@ -332,6 +334,11 @@ pub(crate) fn init_schema(conn: &rusqlite::Connection) -> Result<(), String> {
             }
             let _ = conn.execute(
                 "INSERT INTO settings (key, value) VALUES ('partial_idx_v1', '1')
+                 ON CONFLICT(key) DO UPDATE SET value = '1'",
+                [],
+            );
+            let _ = conn.execute(
+                "INSERT INTO settings (key, value) VALUES ('partial_idx_archive_v1', '1')
                  ON CONFLICT(key) DO UPDATE SET value = '1'",
                 [],
             );

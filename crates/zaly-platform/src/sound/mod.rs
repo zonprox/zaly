@@ -705,30 +705,54 @@ pub(crate) fn update_setup_key(cfg_dir: &Path, key: &str, value: Option<&str>) -
     cfg
 }
 
+/// Semantic audio role used when invoking system audio players (such as PipeWire `pw-play`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AudioRole {
+    Notification,
+    Ringtone,
+    Media,
+}
+
+/// Ordered audio player binary candidates for WAV vs compressed media playback.
+#[rustfmt::skip]
+pub fn player_candidates(is_wav: bool) -> &'static [&'static str] {
+    if is_wav {
+        &["afplay", "pw-play", "paplay", "aplay", "gst-play-1.0", "ffplay", "mpv", "cvlc"]
+    } else {
+        &["afplay", "gst-play-1.0", "pw-play", "ffplay", "mpg123", "mpv", "cvlc"]
+    }
+}
+
 /// Select the preferred CLI audio player for the given format and executable probe.
 /// Simple local PCM players (`afplay`, `pw-play`, `paplay`, `aplay`) are prioritized ahead of
 /// general multimedia players for WAV playback.
-#[rustfmt::skip]
 pub fn choose_player<P>(has: P, is_wav: bool) -> Option<&'static str>
 where
     P: Fn(&str) -> bool,
 {
-    let candidates: &[&str] = if is_wav {
-        &["afplay", "pw-play", "paplay", "aplay", "gst-play-1.0", "ffplay", "mpv", "cvlc"]
-    } else {
-        &["afplay", "gst-play-1.0", "pw-play", "ffplay", "mpg123", "mpv", "cvlc"]
-    };
-    candidates.iter().copied().find(|c| has(c))
+    player_candidates(is_wav).iter().copied().find(|c| has(c))
 }
 
-/// CLI arguments matching the player binary returned by [`choose_player`].
-/// Disables playlist expansion and remote network protocols and passes `--` before the path.
-#[rustfmt::skip]
-pub fn player_args(player: &str, file: &Path) -> Vec<String> {
+/// CLI arguments matching the player binary returned by [`choose_player`], attaching semantic
+/// PipeWire media roles when `player == "pw-play"`.
+pub fn player_args_with_role(player: &str, file: &Path, role: AudioRole) -> Vec<String> {
     let path = file.display().to_string();
     match player {
-        "gst-play-1.0" => vec!["--quiet".into(), "--no-interactive".into(), "--".into(), path],
-        "pw-play" | "paplay" | "aplay" => vec!["--".into(), path],
+        "gst-play-1.0" => vec![
+            "--quiet".into(),
+            "--no-interactive".into(),
+            "--".into(),
+            path,
+        ],
+        "pw-play" => {
+            let role_flag = match role {
+                AudioRole::Notification => "--media-role=Notification",
+                AudioRole::Ringtone => "--media-role=Phone",
+                AudioRole::Media => "--media-role=Music",
+            };
+            vec![role_flag.into(), "--".into(), path]
+        }
+        "paplay" | "aplay" => vec!["--".into(), path],
         "ffplay" => vec![
             "-nodisp".into(),
             "-autoexit".into(),
@@ -761,6 +785,12 @@ pub fn player_args(player: &str, file: &Path) -> Vec<String> {
     }
 }
 
+/// CLI arguments matching the player binary returned by [`choose_player`].
+/// Disables playlist expansion and remote network protocols and passes `--` before the path.
+pub fn player_args(player: &str, file: &Path) -> Vec<String> {
+    player_args_with_role(player, file, AudioRole::Notification)
+}
+
 #[cfg(any(not(target_os = "windows"), test))]
 pub(crate) fn which_in_dirs<I>(dirs: I, name: &str, windows_exe: bool) -> bool
 where
@@ -789,19 +819,32 @@ pub(crate) fn which(name: &str) -> bool {
     )
 }
 
-#[cfg(not(target_os = "windows"))]
-pub(crate) fn spawn_player(file: &Path) -> Option<std::process::Child> {
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub(crate) fn spawn_player_with_role(file: &Path, role: AudioRole) -> Option<std::process::Child> {
     let is_wav = file
         .extension()
         .map(|e| e.eq_ignore_ascii_case("wav"))
         .unwrap_or(false);
-    let player = choose_player(which, is_wav)?;
-    let mut cmd = std::process::Command::new(player);
-    cmd.args(player_args(player, file))
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    cmd.spawn().ok()
+    for player in player_candidates(is_wav)
+        .iter()
+        .copied()
+        .filter(|c| which(c))
+    {
+        let mut cmd = std::process::Command::new(player);
+        cmd.args(player_args_with_role(player, file, role))
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        if let Ok(child) = cmd.spawn() {
+            return Some(child);
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn spawn_player(file: &Path) -> Option<std::process::Child> {
+    spawn_player_with_role(file, AudioRole::Media)
 }
 
 fn play_oneshot(file: &Path, state: &Arc<SoundPlaybackState>) {
@@ -860,3 +903,44 @@ pub fn prepare(dir: &Path) {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod role_tests {
+    use super::*;
+
+    #[test]
+    fn pw_play_args_include_semantic_media_roles() {
+        let p = Path::new("/tmp/ding.wav");
+        assert_eq!(
+            player_args_with_role("pw-play", p, AudioRole::Notification),
+            vec!["--media-role=Notification", "--", "/tmp/ding.wav"]
+        );
+        assert_eq!(
+            player_args_with_role("pw-play", p, AudioRole::Ringtone),
+            vec!["--media-role=Phone", "--", "/tmp/ding.wav"]
+        );
+        assert_eq!(
+            player_args_with_role("pw-play", p, AudioRole::Media),
+            vec!["--media-role=Music", "--", "/tmp/ding.wav"]
+        );
+        assert_eq!(
+            player_args("pw-play", p),
+            vec!["--media-role=Notification", "--", "/tmp/ding.wav"]
+        );
+    }
+
+    #[test]
+    fn player_candidates_preserve_wav_and_compressed_priority() {
+        let wav = player_candidates(true);
+        assert_eq!(wav[0], "afplay");
+        assert_eq!(wav[1], "pw-play");
+        assert!(wav.contains(&"paplay"));
+        assert!(wav.contains(&"aplay"));
+
+        let mp3 = player_candidates(false);
+        assert_eq!(mp3[0], "afplay");
+        assert_eq!(mp3[1], "gst-play-1.0");
+        assert_eq!(mp3[2], "pw-play");
+        assert!(!mp3.contains(&"paplay"));
+    }
+}

@@ -18,6 +18,12 @@ const GROUP_INFO_COALESCE: Duration = Duration::from_millis(500);
 #[cfg(test)]
 pub(crate) use super::dispatcher_messages::extract_quoted;
 
+pub(crate) fn is_replay_ws_frame(ws_cmd: u64, sub_cmd: u64) -> bool {
+    ws_cmd == 510
+        || ws_cmd == 511
+        || ((512..=529).contains(&ws_cmd) && !(ws_cmd == 521 && sub_cmd == 0))
+}
+
 pub(crate) fn dispatch_chat(ctx: &EngineContext, me_uid: &str, v: &Value) {
     if ctx.app_config.ws_debug {
         log_ws_debug(v);
@@ -54,6 +60,8 @@ pub(crate) fn dispatch_chat(ctx: &EngineContext, me_uid: &str, v: &Value) {
     };
 
     let ws_cmd = v.get("cmd").and_then(|x| x.as_u64()).unwrap_or(0);
+    let sub_cmd = v.get("subCmd").and_then(|x| x.as_u64()).unwrap_or(0);
+    let is_replay = is_replay_ws_frame(ws_cmd, sub_cmd);
     if ws_cmd == 617 && ctx.friends_event_allowed(FRIENDS_EVENT_COALESCE) {
         ctx.emit(DomainEvent::FriendsChanged {
             source: "ws_617".to_string(),
@@ -214,7 +222,7 @@ pub(crate) fn dispatch_chat(ctx: &EngineContext, me_uid: &str, v: &Value) {
 
     let mut cleared_unreads = HashSet::new();
     dispatch_reactions(ctx, data, ws_cmd, &effective_me_uid, &is_me);
-    dispatch_messages(ctx, data, &effective_me_uid, &is_me);
+    dispatch_messages(ctx, data, &effective_me_uid, &is_me, is_replay);
     dispatch_receipts(ctx, data, &effective_me_uid, &is_me, &mut cleared_unreads);
     dispatch_clear_unreads(ctx, data, &mut cleared_unreads);
     dispatch_actions_and_presence(ctx, data);
